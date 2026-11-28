@@ -255,6 +255,149 @@ def main():
     json_cookie = json.dumps([{"name": "web_session", "value": "jsess"}, {"name": "sec_poison_id", "value": "skip"}])
     assert xhs_api.parse_cookie_dict(json_cookie) == {"web_session": "jsess"}
 
+    # 12. 微博链接识别与作品归一化
+    from douk_lite import dedup, weibo_api
+    wb_w1 = douk_api.parse_target("https://weibo.com/2265830070/O8DM0BLLm")
+    assert wb_w1 and wb_w1["platform"] == "weibo" and wb_w1["kind"] == "work" and wb_w1["id"] == "O8DM0BLLm"
+    wb_w2 = douk_api.parse_target("https://m.weibo.cn/detail/5020595169001740")
+    assert wb_w2 and wb_w2["platform"] == "weibo" and wb_w2["kind"] == "work" and wb_w2["id"] == "5020595169001740"
+    wb_u1 = douk_api.parse_target("https://weibo.com/u/2265830070?from=feed")
+    assert wb_u1 and wb_u1["platform"] == "weibo" and wb_u1["kind"] == "user" and wb_u1["id"] == "2265830070"
+    wb_u2 = douk_api.parse_target("https://weibo.com/2265830070")
+    assert wb_u2 and wb_u2["platform"] == "weibo" and wb_u2["kind"] == "user" and wb_u2["id"] == "2265830070"
+    wb_u3 = douk_api.parse_target("https://weibo.com/n/%E6%9D%8E%E9%97%BD%E8%BD%A9")
+    assert wb_u3 and wb_u3["platform"] == "weibo" and wb_u3["kind"] == "user" and wb_u3["screen_name"] == "李闽轩"
+    wb_u4 = douk_api.parse_target("wb_2265830070")
+    assert wb_u4 and wb_u4["platform"] == "weibo" and wb_u4["kind"] == "user" and wb_u4["id"] == "2265830070"
+
+    wb_img = weibo_api.normalize_weibo_item({
+        "idstr": "5020595169001740",
+        "mblogid": "O8DM0BLLm",
+        "created_at": "Sun Apr 07 18:43:48 +0800 2024",
+        "text_raw": "今日穿搭分享 http://t.cn/A6nqzsFe",
+        "user": {"idstr": "2265830070", "screen_name": "测试博主"},
+        "pic_ids": ["p1", "p2"],
+        "pic_infos": {
+            "p1": {"type": "pic", "largest": {"url": "https://wx4.sinaimg.cn/large/p1.jpg", "width": 1000, "height": 1500}},
+            "p2": {"type": "gif", "largest": {"url": "https://wx4.sinaimg.cn/large/p2.gif", "width": 600, "height": 600}},
+        },
+    })
+    assert wb_img["platform"] == "weibo" and wb_img["type"] == "图集" and wb_img["sec_uid"] == "wb_2265830070"
+    assert wb_img["downloads"] == ["https://wx4.sinaimg.cn/large/p1.jpg", "https://wx4.sinaimg.cn/large/p2.gif"]
+
+    wb_live = weibo_api.normalize_weibo_item({
+        "idstr": "5020595169001741",
+        "created_at": "Sun Apr 07 18:43:48 +0800 2024",
+        "text_raw": "实况测试",
+        "user": {"idstr": "2265830070", "screen_name": "测试博主"},
+        "pic_ids": ["lp1"],
+        "pic_infos": {
+            "lp1": {"type": "livephoto", "video": "https://livephoto.us.sinaimg.cn/lp1.mov", "largest": {"url": "https://wx4.sinaimg.cn/large/lp1.jpg", "width": 800, "height": 1000}},
+        },
+    })
+    assert wb_live["type"] == "实况"
+    assert wb_live["downloads"] == ["https://livephoto.us.sinaimg.cn/lp1.mov", "https://wx4.sinaimg.cn/large/lp1.jpg"]
+
+    wb_vid = weibo_api.normalize_weibo_item({
+        "idstr": "5020595169001742",
+        "created_at": "Sun Apr 07 18:43:48 +0800 2024",
+        "text_raw": "视频测试",
+        "user": {"idstr": "2265830070", "screen_name": "测试博主"},
+        "page_info": {"type": "11", "media_info": {"playback_list": [
+            {"play_info": {"bitrate": 500, "url": "https://f.video.weibocdn.com/sd.mp4"}},
+            {"play_info": {"bitrate": 2000, "url": "https://f.video.weibocdn.com/hd.mp4"}},
+        ]}},
+    })
+    assert wb_vid["type"] == "视频" and wb_vid["downloads"] == ["https://f.video.weibocdn.com/hd.mp4"]
+
+    # 13. 多平台博主聚合 & 内容查重（dHash、日期、数量、分辨率）
+    from PIL import Image, ImageDraw
+    td3 = Path(tempfile.mkdtemp(prefix="douk_agg_dedup_"))
+    old_cfg_file2 = config.CONFIG_FILE
+    old_creators_file2 = config.CREATORS_FILE
+    config.CONFIG_FILE = td3 / "config.json"
+    config.CREATORS_FILE = td3 / "creators.json"
+    config.save_config({**config.DEFAULT_CONFIG, "root": str(td3)})
+    state.invalidate_library()
+
+    dy_dir = td3 / "李闽轩_抖音"
+    wb_dir = td3 / "李闽轩_微博"
+    dy_dir.mkdir()
+    wb_dir.mkdir()
+
+    # 生成两张内容相同的图（不同分辨率/压缩率）与一张完全不同的图
+    im_hi = Image.new("RGB", (600, 800), (240, 200, 180))
+    dr_hi = ImageDraw.Draw(im_hi)
+    dr_hi.rectangle([60, 100, 320, 620], fill=(30, 80, 190))
+    dr_hi.ellipse([260, 220, 540, 700], fill=(220, 40, 90))
+    p_hi = dy_dir / "2026-11-20 12.00.00-图集-李闽轩-海边日常_1.jpg"
+    im_hi.save(p_hi, quality=95)
+
+    im_lo = im_hi.resize((300, 400))
+    p_lo = wb_dir / "2026-11-21 09.30.00-图集-李闽轩-海边日记_1.jpg"
+    im_lo.save(p_lo, quality=70)
+
+    im_diff = Image.new("RGB", (600, 800), (15, 25, 35))
+    dr_diff = ImageDraw.Draw(im_diff)
+    dr_diff.polygon([(10, 790), (300, 40), (590, 790)], fill=(230, 230, 40))
+    p_diff = wb_dir / "2026-11-22 18.00.00-图集-李闽轩-独有微博_1.jpg"
+    im_diff.save(p_diff, quality=90)
+
+    assert dedup.hamming_distance(dedup.compute_dhash(p_hi), dedup.compute_dhash(p_lo)) <= 6
+    assert dedup.hamming_distance(dedup.compute_dhash(p_hi), dedup.compute_dhash(p_diff)) > 10
+
+    dedup.record_post_meta(dy_dir, "2026-11-20 12.00.00-图集-李闽轩-海边日常", {
+        "platform": "douyin", "id": "dy1", "sec_uid": "MS4_dy", "create_time": "2026-11-20 12:00:00",
+        "type": "图集", "desc": "海边日常",
+    }, [p_hi])
+    dedup.record_post_meta(wb_dir, "2026-11-21 09.30.00-图集-李闽轩-海边日记", {
+        "platform": "weibo", "id": "wb1", "sec_uid": "wb_12345", "create_time": "2026-11-21 09:30:00",
+        "type": "图集", "desc": "海边日记",
+    }, [p_lo])
+    dedup.record_post_meta(wb_dir, "2026-11-22 18.00.00-图集-李闽轩-独有微博", {
+        "platform": "weibo", "id": "wb2", "sec_uid": "wb_12345", "create_time": "2026-11-22 18:00:00",
+        "type": "图集", "desc": "独有微博",
+    }, [p_diff])
+
+    douk_api.save_creators([
+        {"sec_uid": "MS4_dy", "uid": "1001", "nickname": "李闽轩/", "platform": "douyin", "folder": "李闽轩_抖音", "group": "李闽轩", "target_folder": "李闽轩_抖音"},
+        {"sec_uid": "wb_12345", "uid": "12345", "nickname": "李闽轩", "platform": "weibo", "folder": "李闽轩_微博", "group": "李闽轩", "target_folder": "李闽轩_抖音"},
+    ])
+    state.invalidate_library()
+
+    agg_creators = gallery.creators_payload()
+    assert len(agg_creators) == 1 and agg_creators[0]["group"] == "李闽轩"
+    assert set(agg_creators[0]["platforms"]) == {"douyin", "weibo"}
+    assert agg_creators[0]["posts"] == 3
+
+    gp_all = gallery.gallery_payload(folder="李闽轩", refresh=True)
+    assert gp_all["counts"]["filtered"] == 3
+    gp_wb = gallery.gallery_payload(folder="李闽轩", platform="weibo")
+    assert gp_wb["counts"]["filtered"] == 2 and all(p["platform"] == "weibo" for p in gp_wb["posts"])
+
+    # 下载前多信号查重
+    pre_dup = dedup.check_item_duplicate(td3, {
+        "platform": "xhs", "id": "xhs99", "type": "图集", "desc": "海边日常打卡",
+        "create_time": "2026-11-20 15:00:00", "downloads": ["https://example.com/1.jpg"], "image_count": 1,
+    }, [dy_dir, wb_dir])
+    assert pre_dup and pre_dup["score"] >= 55
+
+    # 下载时视觉查重：低清重复保留旧图，更高清允许保留
+    dl_dup_lo = dedup.check_downloaded_file_duplicate(p_lo, {
+        "platform": "xhs", "id": "xhs99", "type": "图集", "create_time": "2026-11-20 15:00:00", "downloads": ["https://example.com/1.jpg"],
+    }, [dy_dir])
+    assert dl_dup_lo and dl_dup_lo["is_dup"] and dl_dup_lo["keep_existing"] is True
+
+    # 画廊聚合查重审查
+    scan_res = dedup.scan_creator_duplicates(td3, [dy_dir, wb_dir], {"李闽轩_抖音": "douyin", "李闽轩_微博": "weibo"})
+    assert scan_res["ok"] and len(scan_res["groups"]) == 1
+    assert scan_res["groups"][0]["items"][0]["folder"] == "李闽轩_抖音"
+    assert scan_res["groups"][0]["items"][0]["recommended_keep"] is True
+
+    config.CONFIG_FILE = old_cfg_file2
+    config.CREATORS_FILE = old_creators_file2
+    state.invalidate_library()
+
     print("ALL CORE TESTS PASS")
 
 

@@ -13,7 +13,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from douk_lite import config, state
+from douk_lite import config, dedup, state
 
 
 def guess_ext(url, fallback):
@@ -87,20 +87,46 @@ def _ts_key(create_time):
 
 def _candidate_folders(root, item, template):
     folders = []
-    primary = config.item_folder(root, item, template)
-    folders.append(primary)
+
+    def _add(p):
+        if p not in folders:
+            folders.append(p)
+
+    _add(config.resolve_item_folder(root, item, template))
+    _add(config.item_folder(root, item, template))
     sec = str(item.get("sec_uid") or "").strip()
-    if sec:
-        try:
-            creators = config._read_json_cached(config.CREATORS_FILE, encoding="utf-8") or []
+    explicit_tf = str(item.get("target_folder") or "").strip()
+    try:
+        creators = config._read_json_cached(config.CREATORS_FILE, encoding="utf-8") or []
+    except Exception:
+        creators = []
+    if isinstance(creators, list):
+        group_name = ""
+        target_name = explicit_tf
+        if sec:
             for c in creators:
-                if isinstance(c, dict) and c.get("sec_uid") == sec and c.get("folder"):
-                    alt = Path(root) / Path(c["folder"]).name
-                    if alt not in folders:
-                        folders.append(alt)
+                if isinstance(c, dict) and c.get("sec_uid") == sec:
+                    if c.get("folder"):
+                        _add(Path(root) / Path(c["folder"]).name)
+                    if c.get("target_folder"):
+                        _add(Path(root) / Path(c["target_folder"]).name)
+                        target_name = target_name or str(c["target_folder"]).strip()
+                    group_name = str(c.get("group") or "").strip()
                     break
-        except Exception:
-            pass
+        if group_name or target_name:
+            for c in creators:
+                if not isinstance(c, dict):
+                    continue
+                same_group = group_name and str(c.get("group") or "").strip() == group_name
+                same_target = target_name and (
+                    str(c.get("target_folder") or "").strip() == target_name
+                    or Path(str(c.get("folder") or "")).name == target_name
+                )
+                if same_group or same_target:
+                    if c.get("folder"):
+                        _add(Path(root) / Path(c["folder"]).name)
+                    if c.get("target_folder"):
+                        _add(Path(root) / Path(c["target_folder"]).name)
     return folders
 
 
@@ -252,15 +278,22 @@ def _is_xhs_url(url):
     return "xhscdn.com" in (url or "") or "xiaohongshu.com" in (url or "")
 
 
+def _is_weibo_url(url):
+    u = (url or "").lower()
+    return any(h in u for h in ("sinaimg.cn", "weibocdn.com", "weibo.com", "weibo.cn", "sina.cn"))
+
+
 def download_file(url, dest, cookie="", retries=3):
     is_xhs = _is_xhs_url(url)
+    is_wb = _is_weibo_url(url)
+    referer = "https://www.xiaohongshu.com/" if is_xhs else ("https://weibo.com/" if is_wb else "https://www.douyin.com/")
     headers = {
         "User-Agent": config.UA,
-        "Referer": "https://www.xiaohongshu.com/" if is_xhs else "https://www.douyin.com/",
+        "Referer": referer,
         "Accept": "*/*",
         "Connection": "close",
     }
-    if cookie and not is_xhs:
+    if cookie and not is_xhs and not is_wb:
         headers["Cookie"] = cookie
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -370,13 +403,15 @@ def image_variants(url):
 def probe_image(url, cookie="", timeout=8):
     """只取前 32KB，读分辨率 + 总大小；不是图片就返回 None。"""
     is_xhs = _is_xhs_url(url)
+    is_wb = _is_weibo_url(url)
+    referer = "https://www.xiaohongshu.com/" if is_xhs else ("https://weibo.com/" if is_wb else "https://www.douyin.com/")
     headers = {
         "User-Agent": config.UA,
-        "Referer": "https://www.xiaohongshu.com/" if is_xhs else "https://www.douyin.com/",
+        "Referer": referer,
         "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
         "Range": "bytes=0-32767",
     }
-    if cookie and not is_xhs:
+    if cookie and not is_xhs and not is_wb:
         headers["Cookie"] = cookie
     req = urllib.request.Request(url, headers=headers)
     ctx = ssl.create_default_context()
@@ -474,7 +509,8 @@ def run_download(job_id, items, cfg):
             item_state["status"] = "skip"
             item_state["message"] = "已存在"
             return
-        folder = config.item_folder(root, item, template)
+        cand_folders = _candidate_folders(root, item, template)
+        folder = config.resolve_item_folder(root, item, template)
         try:
             with mkdir_lock:
                 folder.mkdir(parents=True, exist_ok=True)
@@ -489,6 +525,8 @@ def run_download(job_id, items, cfg):
         done_n = skip_n = err_n = 0
         last_err = ""
         hi_msg = ""
+        saved_files = []
+        dup_upgraded = False
         for idx, url in enumerate(urls, 1):
             if job["cancelled"]:
                 if not (done_n or skip_n):
@@ -515,6 +553,20 @@ def run_download(job_id, items, cfg):
                     download_file(url, tmp, cookie)
                     use_url, info = url, None
                 ext = sniff_ext(tmp, default_ext(item.get("type")))
+                if idx == 1 and done_n == 0 and cfg.get("dedup_check", True):
+                    dup_res = dedup.check_downloaded_file_duplicate(
+                        tmp, item, cand_folders, live_folder, video_folder,
+                    )
+                    if dup_res and dup_res.get("is_dup"):
+                        if dup_res.get("keep_existing"):
+                            try:
+                                tmp.unlink()
+                            except OSError:
+                                pass
+                            item_state["status"] = "dup"
+                            item_state["message"] = dup_res.get("reason") or "内容重复"
+                            return
+                        dup_upgraded = True
                 dest_dir = config.target_folder(folder, item, ext, live_folder, video_folder)
                 if dest_dir != folder:
                     with mkdir_lock:
@@ -522,6 +574,7 @@ def run_download(job_id, items, cfg):
                 dest = dest_dir / (stem + ext)
                 tmp.replace(dest)
                 done_n += 1
+                saved_files.append(dest)
                 if info and use_url != url:
                     hi_msg = (
                         f"高清 {info['w']}×{info['h']}" if info["w"]
@@ -536,6 +589,13 @@ def run_download(job_id, items, cfg):
                     tmp.unlink()
                 except OSError:
                     pass
+        if saved_files:
+            try:
+                dedup.record_post_meta(folder, base, item, saved_files)
+            except Exception as exc:
+                log.debug("写入元信息失败 [%s]: %s", item.get("id"), exc)
+        if dup_upgraded and not hi_msg:
+            hi_msg = "发现更高清版本已保存"
         if err_n:
             item_state["status"] = "error"
             if multi:
@@ -560,7 +620,7 @@ def run_download(job_id, items, cfg):
             job["finished"] += 1
     try:
         for it in items:
-            state.invalidate_library(config.item_folder(root, it, template).name)
+            state.invalidate_library(config.resolve_item_folder(root, it, template).name)
     except Exception:
         pass
     job["running"] = False

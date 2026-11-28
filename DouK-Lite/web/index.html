@@ -158,6 +158,12 @@
             <select id="galCreator" class="select" aria-label="按博主筛选">
               <option value="">全部博主</option>
             </select>
+            <select id="galPlatform" class="select" aria-label="按来源筛选">
+              <option value="">全部来源</option>
+              <option value="douyin">抖音</option>
+              <option value="xhs">小红书</option>
+              <option value="weibo">微博</option>
+            </select>
             <select id="galSort" class="select" aria-label="排序方式">
               <option value="newest">最新优先</option>
               <option value="oldest">最早优先</option>
@@ -190,6 +196,8 @@
         </button>
         <div class="actions">
           <button class="ghost" id="libBrowseHome" type="button">预览Ta主页</button>
+          <button class="ghost" id="libLinkAccounts" type="button">关联账号</button>
+          <button class="ghost" id="libDedupScan" type="button">查重审查</button>
           <button class="ghost" id="libRemark" type="button">备注</button>
           <button class="ghost" id="libFolder" type="button">打开文件夹</button>
           <button class="ghost" id="libRefresh" type="button">刷新</button>
@@ -203,6 +211,7 @@
           <div class="lib-name">
             <h1 id="libTitle">博主</h1>
             <p class="lib-uid" id="libUid"></p>
+            <div class="lib-accounts-bar" id="libAccountsBar" hidden></div>
             <p class="meta" id="libMeta">正在读取本地作品…</p>
           </div>
         </div>
@@ -210,11 +219,19 @@
         <div class="lib-stats" id="creatorStats"></div>
 
         <div class="creator-toolbar">
-          <div class="tabs lib-tabs" id="libFilters" role="tablist" aria-label="博主作品类型">
-            <button class="tab is-on" data-ft="all" type="button">全部 0</button>
-            <button class="tab" data-ft="视频" type="button">视频 0</button>
-            <button class="tab" data-ft="图集" type="button">图集 0</button>
-            <button class="tab" data-ft="实况" type="button">实况 0</button>
+          <div class="lib-filter-stack">
+            <div class="tabs lib-tabs" id="libFilters" role="tablist" aria-label="博主作品类型">
+              <button class="tab is-on" data-ft="all" type="button">全部 0</button>
+              <button class="tab" data-ft="视频" type="button">视频 0</button>
+              <button class="tab" data-ft="图集" type="button">图集 0</button>
+              <button class="tab" data-ft="实况" type="button">实况 0</button>
+            </div>
+            <div class="tabs lib-plat-tabs" id="libPlatformFilters" role="tablist" aria-label="作品来源平台" hidden>
+              <button class="tab is-on" data-pf="all" type="button">全部来源</button>
+              <button class="tab" data-pf="douyin" type="button">抖音</button>
+              <button class="tab" data-pf="xhs" type="button">小红书</button>
+              <button class="tab" data-pf="weibo" type="button">微博</button>
+            </div>
           </div>
           <div class="feed-tools">
             <button class="ghost" id="libPickModeBtn" type="button" title="开启后可直接点击作品挑选图片去 ComfyUI 批量处理">批量选图</button>
@@ -264,11 +281,11 @@
 
           <div class="tray" id="tray">
             <input id="link" type="text" autocomplete="off" spellcheck="false" aria-label="作品或博主链接"
-                   placeholder="把抖音 / 小红书作品或博主链接粘贴到这里，或直接粘贴分享文案">
+                   placeholder="把抖音 / 小红书 / 微博作品或博主链接粘贴到这里，或直接粘贴分享文案">
             <button class="primary" id="go" type="button">解析</button>
           </div>
 
-          <p class="hint" id="hint">例如：https://v.douyin.com/xxxxxxx/ 或 https://www.xiaohongshu.com/user/profile/...</p>
+          <p class="hint" id="hint">例如：https://v.douyin.com/xxxxxxx/ 或 https://www.xiaohongshu.com/user/profile/... 或 https://weibo.com/u/...</p>
 
           <label class="quick" id="quickWrap" hidden>
             <input type="checkbox" id="quickParse">
@@ -283,6 +300,9 @@
               <p class="meta" id="resultMeta"></p>
             </div>
             <div class="actions">
+              <select id="downloadTargetGroup" class="select download-target-select" aria-label="归入画廊" title="下载时保存到指定博主画廊目录">
+                <option value="">自动按当前账号目录</option>
+              </select>
               <button class="ghost" id="toLive" type="button" hidden>转实况照片</button>
               <button class="ghost" id="openFolder" type="button">打开文件夹</button>
               <button class="ghost" id="retryFailed" type="button" hidden>重试失败</button>
@@ -398,6 +418,7 @@
           <div class="tabs discover-cats" id="discoverFollowSourceTabs">
             <button class="tab is-on" data-fsrc="xhs" type="button">小红书关注</button>
             <button class="tab" data-fsrc="douyin" type="button">抖音关注</button>
+            <button class="tab" data-fsrc="weibo" type="button">微博关注</button>
           </div>
           <div class="discover-tools">
             <input id="discoverFollowSearch" class="discover-block-input" type="text" autocomplete="off" spellcheck="false"
@@ -611,10 +632,24 @@
       <input id="setWorkers" type="number" min="1" max="6" step="1">
     </label>
 
+    <div class="field row">
+      <div>
+        <span>下载时跨平台内容查重</span>
+        <small>根据发布时间、图片数量、分辨率/大小及视觉指纹，自动跳过画廊里已有的低清重复内容</small>
+      </div>
+      <button class="switch" id="setDedupCheck" type="button" role="switch" aria-checked="true" aria-label="下载时跨平台内容查重"></button>
+    </div>
+
     <label class="field">
       <span>小红书 Cookie（支持直接粘贴 F12 表格 / JSON / a1=…; web_session=…）</span>
       <textarea id="setXhsCookie" class="field-textarea field-textarea-code" rows="3" spellcheck="false"
                 placeholder="在浏览器登录 xiaohongshu.com 后，F12 复制 Cookie 表格或用 Cookie-Editor 导出粘贴到这里"></textarea>
+    </label>
+
+    <label class="field">
+      <span>微博 Cookie（抓博主主页全部微博与关注列表需要；单条公开微博不填也可尝试）</span>
+      <textarea id="setWeiboCookie" class="field-textarea field-textarea-code" rows="3" spellcheck="false"
+                placeholder="在浏览器登录 weibo.com 后，F12 复制 Cookie 或用 Cookie-Editor 导出粘贴到这里（需含 SUB）"></textarea>
     </label>
 
     <div class="settings-foot">
@@ -783,6 +818,63 @@
       <button class="ghost" id="comfyDlgClose" type="button">关闭</button>
       <button class="ghost danger" id="comfyStopBtn" type="button" hidden>停止（跑完当前张后停）</button>
       <button class="primary" id="comfyStartBtn" type="button">开始批处理</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="linkAccountsDialog" class="modal-dialog">
+  <div class="settings-body">
+    <h2 id="linkDialogTitle">关联多平台账号</h2>
+    <p class="meta">把同一博主在抖音、小红书、微博的账号合并到同一个画廊，后续新下载会自动归入统一目录。</p>
+
+    <label class="field">
+      <span>统一画廊名称</span>
+      <input id="linkGroupName" type="text" spellcheck="false" placeholder="例如：李闽轩">
+    </label>
+
+    <label class="field">
+      <span>统一保存子目录（新下载将存入此处）</span>
+      <select id="linkTargetFolder" class="select"></select>
+    </label>
+
+    <div class="field">
+      <span>当前已关联账号</span>
+      <div class="link-acc-list" id="linkCurrentAccounts"></div>
+    </div>
+
+    <div class="field">
+      <span>绑定新平台主页链接（抖音 / 小红书 / 微博）</span>
+      <div class="path-row">
+        <input id="linkNewUrl" type="text" spellcheck="false" placeholder="粘贴该博主其他平台主页链接，例如 https://weibo.com/u/...">
+      </div>
+    </div>
+
+    <div class="field">
+      <span>或勾选画廊里已有的其他账号合并进来</span>
+      <div class="link-merge-list" id="linkMergeCandidates"></div>
+    </div>
+
+    <div class="settings-foot">
+      <button class="ghost" id="linkDlgClose" type="button">关闭</button>
+      <button class="primary" id="linkDlgSave" type="button">保存关联</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="dedupDialog" class="modal-dialog modal-dialog-wide">
+  <div class="settings-body">
+    <div class="dedup-head">
+      <div>
+        <h2 id="dedupDialogTitle">作品内容查重审查</h2>
+        <p class="meta" id="dedupDialogMeta">正在分析…</p>
+      </div>
+      <button class="ghost" id="dedupRescanBtn" type="button">重新扫描</button>
+    </div>
+
+    <div class="dedup-list" id="dedupClusterList"></div>
+
+    <div class="settings-foot">
+      <button class="ghost" id="dedupDlgClose" type="button">关闭</button>
     </div>
   </div>
 </dialog>

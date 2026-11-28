@@ -42,6 +42,8 @@ DEFAULT_CONFIG = {
     "folder_template": "UID{uid}_{nickname}_发布作品",
     "best_image": True,
     "xhs_cookie": "",
+    "weibo_cookie": "",
+    "dedup_check": True,
 }
 
 STALE_MSG = "接口不存在：界面服务还是旧版本，先双击「星图画廊」重启一次（不行再运行 scripts\\停止.cmd）"
@@ -228,6 +230,24 @@ def render_folder_name(item, template=""):
 def item_folder(root, item, template=""):
     """博主文件夹本身。实况/视频的子目录按实际文件类型再分，见 target_folder()。"""
     return Path(root) / render_folder_name(item, template)
+
+
+def resolve_item_folder(root, item, template=""):
+    """优先使用作品或关联博主指定的聚合目标目录，否则按模板拼博主文件夹。"""
+    explicit = str((item or {}).get("target_folder") or "").strip()
+    if explicit:
+        return Path(root) / Path(explicit).name
+    sec = str((item or {}).get("sec_uid") or "").strip()
+    if sec:
+        creators = _read_json_cached(CREATORS_FILE, encoding="utf-8")
+        if isinstance(creators, list):
+            for c in creators:
+                if isinstance(c, dict) and c.get("sec_uid") == sec:
+                    tf = str(c.get("target_folder") or "").strip()
+                    if tf:
+                        return Path(root) / Path(tf).name
+                    break
+    return item_folder(root, item, template)
 
 
 def sub_folder(base_folder, name, default):

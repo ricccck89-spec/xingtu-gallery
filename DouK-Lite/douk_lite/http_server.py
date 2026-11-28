@@ -17,13 +17,14 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from douk_lite import comfy_batch, config, douk_api, downloader, gallery, media, state, xhs_api
+from douk_lite import comfy_batch, config, dedup, douk_api, downloader, gallery, media, state, weibo_api, xhs_api
 
 _CLIENT_DISCONNECT = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
 _PROXY_IMG_HOSTS = (
     "xhscdn.com", "xiaohongshu.com",
+    "sinaimg.cn", "weibo.com", "weibo.cn", "weibocdn.com", "sina.cn",
     "douyin.com", "iesdouyin.com", "douyinpic.com", "byteimg.com", "snssdk.com", "ibytedtos.com",
     "douyinvod.com", "bytecdn.cn", "bytedance.com", "amemv.com", "zjcdn.com", "byteorge.com",
 )
@@ -375,10 +376,17 @@ class Handler(BaseHTTPRequestHandler):
             cfg = config.load_config()
             root = Path(cfg.get("root") or config.VOLUME_DIR)
             raw_items = state.get_parse_items(jid)
+            template = cfg.get("folder_template") or ""
             items = []
             for it in raw_items:
                 dl_state = downloader.item_download_status(root, it, cfg)
-                items.append({**it, "exists": dl_state == "all", "download_state": dl_state})
+                row = {**it, "exists": dl_state == "all", "download_state": dl_state}
+                if dl_state == "none":
+                    cands = downloader._candidate_folders(root, it, template)
+                    dup = dedup.check_item_duplicate(root, it, cands, cfg)
+                    if dup:
+                        row["dup"] = dup
+                items.append(row)
             return self._json({
                 "ok": True,
                 "kind": job.get("target_kind"),
@@ -395,36 +403,35 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/library":
             folder = (query.get("folder") or [""])[0]
             sec = (query.get("sec_uid") or [""])[0]
+            group = (query.get("group") or [""])[0]
             cfg = config.load_config()
             root = Path(cfg.get("root") or config.VOLUME_DIR)
-            entry = None
-            all_entries = douk_api.load_creators()
-            if sec:
-                entry = next((c for c in all_entries if c.get("sec_uid") == sec), None)
-            if entry is None and folder:
-                entry = next((c for c in all_entries if Path(c.get("folder") or "").name == folder), None)
-            info = gallery.creator_dir_info(
-                root, entry=entry, folder_name=folder,
+            scope = gallery.resolve_creator_scope(
+                root,
+                group=group,
+                sec_uid=sec,
+                folder=folder,
                 refresh=(query.get("refresh") or [""])[0] == "1",
             )
-            if not info:
-                return self._json({
-                    "ok": True, "exists": False, "folder": folder,
-                    "nickname": (entry or {}).get("nickname") or "",
-                    "remark": (entry or {}).get("remark") or "",
-                    "posts": [], "files": 0, "bytes": 0,
-                })
             return self._json({
-                "ok": True, "exists": True, "folder": info["folder"],
-                "path": info["path"],
-                "nickname": (entry or {}).get("nickname") or info["nickname"],
-                "remark": (entry or {}).get("remark") or "",
-                "sec_uid": (entry or {}).get("sec_uid") or "",
-                "url": (entry or {}).get("url") or "",
-                "cover": (entry or {}).get("cover") or (
-                    info["posts"][0]["cover"] if info["posts"] else ""
-                ),
-                "posts": info["posts"], "files": info["files"], "bytes": info["bytes"],
+                "ok": True,
+                "exists": scope["exists"],
+                "group": scope["group"],
+                "folder": scope["folder"],
+                "path": scope["path"],
+                "folders": scope["folders"],
+                "accounts": scope["accounts"],
+                "platforms": scope["platforms"],
+                "nickname": scope["nickname"],
+                "remark": scope["remark"],
+                "display_name": scope["display_name"],
+                "sec_uid": scope["sec_uid"],
+                "uid": scope["uid"],
+                "url": scope["url"],
+                "cover": scope["cover"],
+                "posts": scope["posts"],
+                "files": scope["files"],
+                "bytes": scope["bytes"],
             })
 
         if path == "/api/gallery":
@@ -436,6 +443,7 @@ class Handler(BaseHTTPRequestHandler):
                 offset=(query.get("offset") or ["0"])[0],
                 limit=(query.get("limit") or ["60"])[0],
                 refresh=(query.get("refresh") or [""])[0] == "1",
+                platform=(query.get("platform") or [""])[0],
             ))
 
         if path == "/api/comfy/status":
@@ -558,6 +566,23 @@ class Handler(BaseHTTPRequestHandler):
                 offset = 0
             return self._json(douk_api.fetch_douyin_followings(offset=offset))
 
+        if path == "/api/discover/weibo/user":
+            uid = (query.get("uid") or [""])[0]
+            since_id = (query.get("since_id") or [""])[0]
+            try:
+                page = int((query.get("page") or ["1"])[0])
+            except ValueError:
+                page = 1
+            sec = f"wb_{uid}" if uid else ""
+            return self._json(_mark_discover_exists(weibo_api.fetch_weibo_user_preview(uid, page=page, since_id=since_id), sec))
+
+        if path == "/api/discover/weibo/following":
+            try:
+                page = int((query.get("page") or ["1"])[0])
+            except ValueError:
+                page = 1
+            return self._json(weibo_api.fetch_weibo_followings(page=page))
+
         if path == "/api/discover/douyin/feed":
             cat = (query.get("category") or ["beauty"])[0]
             kw = (query.get("keyword") or [""])[0]
@@ -572,12 +597,20 @@ class Handler(BaseHTTPRequestHandler):
             if not _is_allowed_proxy_img(media_url):
                 return self.send_error(403)
             is_xhs = "xhscdn.com" in media_url or "xiaohongshu.com" in media_url
+            is_wb = any(h in media_url for h in ("sinaimg.cn", "weibo.com", "weibo.cn", "weibocdn.com", "sina.cn"))
+            referer = "https://www.xiaohongshu.com/" if is_xhs else ("https://weibo.com/" if is_wb else "https://www.douyin.com/")
             headers = {
                 "User-Agent": config.UA,
-                "Referer": "https://www.xiaohongshu.com/" if is_xhs else "https://www.douyin.com/",
+                "Referer": referer,
                 "Accept": "*/*",
             }
-            if not is_xhs:
+            if is_wb:
+                wb_raw = (config.load_config().get("weibo_cookie") or "").strip()
+                if wb_raw:
+                    wb_dict = xhs_api.parse_cookie_dict(wb_raw)
+                    if wb_dict:
+                        headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in wb_dict.items())
+            elif not is_xhs:
                 dy_cookie = config.cookie_header()
                 if dy_cookie:
                     headers["Cookie"] = dy_cookie
@@ -617,9 +650,11 @@ class Handler(BaseHTTPRequestHandler):
             if not _is_allowed_proxy_img(img_url):
                 return self.send_error(403)
             is_xhs = "xhscdn.com" in img_url or "xiaohongshu.com" in img_url
+            is_wb = any(h in img_url for h in ("sinaimg.cn", "weibo.com", "weibo.cn", "weibocdn.com", "sina.cn"))
+            referer = "https://www.xiaohongshu.com/" if is_xhs else ("https://weibo.com/" if is_wb else "https://www.douyin.com/")
             headers = {
                 "User-Agent": config.UA,
-                "Referer": "https://www.xiaohongshu.com/" if is_xhs else "https://www.douyin.com/",
+                "Referer": referer,
                 "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
             }
             try:
@@ -707,6 +742,16 @@ class Handler(BaseHTTPRequestHandler):
                             target=xhs_api.run_xhs_account_job,
                             args=(job, target, tab, recent_days), daemon=True,
                         ).start()
+                elif target.get("platform") == "weibo":
+                    if target["kind"] == "work":
+                        threading.Thread(
+                            target=weibo_api.run_weibo_work_job, args=(job, target), daemon=True,
+                        ).start()
+                    else:
+                        threading.Thread(
+                            target=weibo_api.run_weibo_account_job,
+                            args=(job, target, tab, recent_days), daemon=True,
+                        ).start()
                 elif target["kind"] == "work":
                     threading.Thread(
                         target=douk_api.run_work_job, args=(job, target["id"]), daemon=True,
@@ -757,6 +802,10 @@ class Handler(BaseHTTPRequestHandler):
                 items = body.get("items") or []
                 if not items:
                     return self._json({"ok": False, "message": "没有要下载的作品"})
+                target_folder_override = str(body.get("target_folder") or "").strip()
+                if target_folder_override:
+                    target_folder_override = Path(target_folder_override).name
+                    items = [{**it, "target_folder": target_folder_override} for it in items]
                 cfg = config.load_config()
                 if body.get("root"):
                     valid_root, err_msg = config.validate_root(body.get("root"))
@@ -809,9 +858,9 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"ok": False, "message": err_msg})
                     cfg["root"] = valid_root
                 for key in ("live_folder", "video_folder", "quality", "workers",
-                            "folder_template", "best_image", "xhs_cookie"):
+                            "folder_template", "best_image", "xhs_cookie", "weibo_cookie", "dedup_check"):
                     if key in body:
-                        cfg[key] = body[key]
+                        cfg[key] = bool(body[key]) if key == "dedup_check" else body[key]
                 config.save_config(cfg)
                 state.invalidate_library()
                 return self._json({"ok": True, "config": cfg})
@@ -863,30 +912,174 @@ class Handler(BaseHTTPRequestHandler):
                 folder = (body.get("folder") or "").strip()
                 nickname = (body.get("nickname") or "").strip()
                 uid = (body.get("uid") or "").strip()
+                old_group = (body.get("group") or "").strip()
                 remark = str(body.get("remark") or "").strip()[:80]
-                if not sec and not folder:
+                if not sec and not folder and not old_group:
                     return self._json({"ok": False, "message": "缺少博主标识"})
                 with state._creators_lock:
                     creators = douk_api.load_creators()
-                    entry = None
-                    if sec:
-                        entry = next((c for c in creators if c.get("sec_uid") == sec), None)
-                    if entry is None and folder:
-                        entry = next((c for c in creators if Path(c.get("folder") or "").name == folder), None)
-                    if entry is None:
-                        entry = {
-                            "sec_uid": sec, "uid": uid, "nickname": nickname,
-                            "folder": folder, "first_seen": time.strftime("%Y-%m-%d %H:%M:%S"),
-                            "downloads": 0,
-                        }
-                        creators.append(entry)
-                    if remark:
-                        entry["remark"] = remark
+                    group_hits = (
+                        [c for c in creators if str(c.get("group") or "").strip() == old_group]
+                        if old_group else []
+                    )
+                    if group_hits:
+                        for c in group_hits:
+                            if remark:
+                                c["group"] = remark
+                                c["remark"] = remark
+                            else:
+                                c.pop("remark", None)
                     else:
-                        entry.pop("remark", None)
+                        entry = None
+                        if sec:
+                            entry = next((c for c in creators if c.get("sec_uid") == sec), None)
+                        if entry is None and folder:
+                            entry = next((c for c in creators if Path(c.get("folder") or "").name == folder), None)
+                        if entry is None:
+                            entry = {
+                                "sec_uid": sec, "uid": uid, "nickname": nickname,
+                                "folder": folder, "first_seen": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                "downloads": 0,
+                            }
+                            creators.append(entry)
+                        if remark:
+                            entry["remark"] = remark
+                        else:
+                            entry.pop("remark", None)
                     douk_api.save_creators(creators)
                 state.invalidate_library()
                 return self._json({"ok": True, "remark": remark})
+
+            if path == "/api/creators/link":
+                group_name = str(body.get("group") or "").strip()[:80]
+                target_folder = str(body.get("target_folder") or "").strip()
+                if target_folder:
+                    target_folder = Path(target_folder).name
+                sec_uids = [str(x).strip() for x in (body.get("sec_uids") or []) if str(x).strip()]
+                folders_in = [Path(str(x).strip()).name for x in (body.get("folders") or []) if str(x).strip()]
+                url_input = str(body.get("url") or "").strip()
+
+                if not group_name:
+                    return self._json({"ok": False, "message": "请填写聚合画廊名称"})
+
+                now = time.strftime("%Y-%m-%d %H:%M:%S")
+                with state._creators_lock:
+                    creators = douk_api.load_creators()
+                    touched = []
+                    for c in creators:
+                        cf = Path(str(c.get("folder") or "")).name if c.get("folder") else ""
+                        if (c.get("sec_uid") and c["sec_uid"] in sec_uids) or (cf and cf in folders_in):
+                            touched.append(c)
+
+                    for fn in folders_in:
+                        already = any(
+                            Path(str(c.get("folder") or "")).name == fn
+                            for c in touched
+                        )
+                        if not already:
+                            entry = {
+                                "sec_uid": "", "uid": "", "nickname": fn,
+                                "folder": fn, "first_seen": now, "downloads": 0,
+                            }
+                            creators.append(entry)
+                            touched.append(entry)
+
+                    if url_input:
+                        parsed = douk_api.parse_target(url_input)
+                        if not parsed or parsed.get("kind") != "user":
+                            return self._json({"ok": False, "message": "请粘贴有效的抖音、小红书或微博博主主页链接"})
+                        plat = parsed.get("platform") or "douyin"
+                        pid = str(parsed.get("id") or "").strip()
+                        nick = ""
+                        avatar = ""
+                        if plat == "weibo":
+                            try:
+                                uinfo = weibo_api.fetch_weibo_user_info(
+                                    uid=pid, screen_name=parsed.get("screen_name") or "",
+                                )
+                                pid = uinfo.get("uid") or pid
+                                nick = uinfo.get("nickname") or ""
+                                avatar = uinfo.get("avatar") or ""
+                            except Exception as exc:
+                                if not pid:
+                                    return self._json({"ok": False, "message": f"识别微博博主失败：{exc}"})
+                            canonical_sec = f"wb_{pid}"
+                            canonical_url = f"https://weibo.com/u/{pid}"
+                        elif plat == "xhs":
+                            canonical_sec = f"xhs_{pid}"
+                            canonical_url = f"https://www.xiaohongshu.com/user/profile/{pid}"
+                        else:
+                            canonical_sec = pid
+                            canonical_url = f"https://www.douyin.com/user/{pid}"
+
+                        existing = next((c for c in creators if c.get("sec_uid") == canonical_sec), None)
+                        if existing is None:
+                            existing = {
+                                "sec_uid": canonical_sec,
+                                "uid": "" if plat == "douyin" else pid,
+                                "nickname": nick or group_name,
+                                "cover": avatar,
+                                "platform": plat,
+                                "url": canonical_url,
+                                "first_seen": now,
+                                "last_active": now,
+                                "downloads": 0,
+                            }
+                            creators.append(existing)
+                        else:
+                            if nick:
+                                existing["nickname"] = nick
+                            if avatar and not existing.get("cover"):
+                                existing["cover"] = avatar
+                            existing["platform"] = plat
+                            existing["url"] = canonical_url
+                        if existing not in touched:
+                            touched.append(existing)
+
+                    if not target_folder:
+                        for c in touched:
+                            tf = str(c.get("target_folder") or c.get("folder") or "").strip()
+                            if tf:
+                                target_folder = Path(tf).name
+                                break
+
+                    for c in touched:
+                        c["group"] = group_name
+                        if target_folder:
+                            c["target_folder"] = target_folder
+
+                    douk_api.save_creators(creators)
+                state.invalidate_library()
+                return self._json({"ok": True, "creators": gallery.creators_payload(), "group": group_name, "target_folder": target_folder})
+
+            if path == "/api/creators/unlink":
+                sec = str(body.get("sec_uid") or "").strip()
+                folder = str(body.get("folder") or "").strip()
+                if not sec and not folder:
+                    return self._json({"ok": False, "message": "缺少账号标识"})
+                with state._creators_lock:
+                    creators = douk_api.load_creators()
+                    for c in creators:
+                        cf = Path(str(c.get("folder") or "")).name if c.get("folder") else ""
+                        if (sec and c.get("sec_uid") == sec) or (folder and cf == Path(folder).name):
+                            c.pop("group", None)
+                            c.pop("target_folder", None)
+                    douk_api.save_creators(creators)
+                state.invalidate_library()
+                return self._json({"ok": True, "creators": gallery.creators_payload()})
+
+            if path == "/api/creator/dedup-scan":
+                cfg = config.load_config()
+                root = Path(cfg.get("root") or config.VOLUME_DIR)
+                scope = gallery.resolve_creator_scope(
+                    root,
+                    group=(body.get("group") or "").strip(),
+                    sec_uid=(body.get("sec_uid") or "").strip(),
+                    folder=(body.get("folder") or "").strip(),
+                )
+                folder_paths = [root / fn for fn in scope["folders"]]
+                res = dedup.scan_creator_duplicates(root, folder_paths, scope["default_platforms"])
+                return self._json(res)
 
             if path == "/api/cancel":
                 state.cancel_job(body.get("id", ""))

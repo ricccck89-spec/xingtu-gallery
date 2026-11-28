@@ -48,6 +48,7 @@ const state = {
     follow: {
       xhs: { items: [], cursor: "", hasMore: false, loaded: false, loading: false },
       douyin: { items: [], offset: 0, hasMore: false, loaded: false, loading: false },
+      weibo: { items: [], page: 1, hasMore: false, loaded: false, loading: false },
     },
   },
   creators: [],
@@ -58,13 +59,15 @@ const state = {
   jobItems: {},
   gallery: {
     loaded: false, loading: false, dirty: true,
-    type: "all", folder: "", q: "", sort: "newest",
+    type: "all", folder: "", platform: "", q: "", sort: "newest",
     posts: [], offset: 0, limit: 60, hasMore: false,
     counts: { types: {} }, stats: null, creators: [],
   },
   lib: {
-    key: null, folder: "", path: "", nickname: "", sec_uid: "", url: "",
-    tab: "post", posts: [], filter: "all", q: "", sort: "newest", shown: 60,
+    key: null, group: "", folder: "", path: "", folders: [],
+    nickname: "", sec_uid: "", url: "", accounts: [], platforms: [],
+    tab: "post", posts: [], filter: "all", platformFilter: "all",
+    q: "", sort: "newest", shown: 60,
     files: 0, bytes: 0, exists: false,
   },
   viewer: {
@@ -87,20 +90,31 @@ const state = {
 };
 
 const PLACEHOLDER = {
-  work: "把抖音 / 小红书作品链接粘贴到这里，或直接粘贴分享文案",
-  user: "粘贴抖音或小红书博主主页链接，例如 https://www.xiaohongshu.com/user/profile/...",
+  work: "把抖音 / 小红书 / 微博作品链接粘贴到这里，或直接粘贴分享文案",
+  user: "粘贴抖音、小红书或微博博主主页链接，例如 https://weibo.com/u/...",
 };
 
 const HINT = {
-  work: "支持抖音 / 小红书，例如：https://v.douyin.com/xxxxxxx/ 或 https://xhslink.com/... / https://xhslink.cn/...",
-  user: "支持抖音 / 小红书博主主页，例如：https://www.douyin.com/user/... 或 https://www.xiaohongshu.com/user/profile/...",
+  work: "支持抖音 / 小红书 / 微博，例如：https://v.douyin.com/xxxxxxx/ 或 https://xhslink.cn/... 或 https://weibo.com/...",
+  user: "支持抖音 / 小红书 / 微博博主主页，例如：https://www.douyin.com/user/... 或 https://weibo.com/u/...",
 };
+
+const PLATFORM_LABEL = {
+  douyin: "抖音",
+  xhs: "小红书",
+  weibo: "微博",
+};
+
+function platformLabel(p) {
+  return PLATFORM_LABEL[p] || "";
+}
 
 const STATUS_TEXT = {
   pending: "等待中",
   downloading: "下载中",
   done: "完成",
   skip: "已存在",
+  dup: "内容重复",
   error: "失败",
 };
 
@@ -460,6 +474,7 @@ function renderResult(r) {
   $("barFill").style.width = "0%";
 
   $("manifest").className = "manifest";
+  populateDownloadTargetSelect();
   renderManifest();
 
   $("intro")?.classList.add("is-hidden");
@@ -538,6 +553,10 @@ function renderManifest() {
     } else if (it.download_state === "partial") {
       st.dataset.state = "partial";
       st.textContent = "部分下载";
+    } else if (it.dup) {
+      st.dataset.state = "dup";
+      st.textContent = it.dup.level === "high" ? "疑似重复" : "可能重复";
+      st.title = it.dup.reason || "";
     } else {
       st.textContent = "";
     }
@@ -631,13 +650,47 @@ $("manifestFilters").addEventListener("click", (e) => {
 
 $("pickMissing").addEventListener("click", () => {
   if (state.running) return;
-  state.selected = new Set(state.items.filter((it) => !it.exists).map((it) => it.id));
+  let dupSkipped = 0;
+  state.selected = new Set(
+    state.items.filter((it) => {
+      if (it.exists) return false;
+      if (it.dup && it.dup.level === "high") {
+        dupSkipped += 1;
+        return false;
+      }
+      return true;
+    }).map((it) => it.id),
+  );
   document.querySelectorAll("#manifest .row").forEach((row) => {
     const pick = row.querySelector(".pick");
     if (pick) pick.checked = state.selected.has(row.dataset.id);
   });
   updateSelUI();
+  if (dupSkipped > 0) showToast(`已跳过 ${dupSkipped} 条跨平台疑似重复作品`);
 });
+
+async function populateDownloadTargetSelect() {
+  const sel = $("downloadTargetGroup");
+  if (!sel) return;
+  let list = state.gallery.creators || [];
+  if (!list.length) {
+    try {
+      const r = await api("/api/creators");
+      if (r.ok) list = r.creators || [];
+    } catch (e) { /* 忽略 */ }
+  }
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">自动按当前账号目录</option>';
+  const seen = new Set();
+  for (const c of list) {
+    if (!c.folder || seen.has(c.folder)) continue;
+    seen.add(c.folder);
+    const name = c.display_name || c.group || c.remark || c.nickname || c.folder;
+    const plats = (c.platforms || []).map(platformLabel).filter(Boolean).join("/");
+    sel.append(new Option(`归入：${name}${plats ? ` (${plats})` : ""}`, c.folder));
+  }
+  if (prev && seen.has(prev)) sel.value = prev;
+}
 
 $("manifestMore").addEventListener("click", () => {
   state.manifestLimit += 200;
@@ -669,6 +722,7 @@ async function doDownload() {
       video_folder: state.settings?.config?.video_folder,
       quality: state.qualityHigh ? "high" : "normal",
       tab: state.tab,
+      target_folder: $("downloadTargetGroup")?.value || "",
     });
     if (!r.ok) {
       showHint(r.message || "启动下载失败", true);
@@ -746,11 +800,13 @@ async function loadSettings() {
     $("setFolderTpl").value = r.config?.folder_template || "UID{uid}_{nickname}_发布作品";
     $("setWorkers").value = r.config?.workers || 3;
     $("setXhsCookie").value = r.config?.xhs_cookie || "";
+    if ($("setWeiboCookie")) $("setWeiboCookie").value = r.config?.weibo_cookie || "";
     previewTpl();
     $("destPath").value = r.config?.root || "";
     $("destPath").title = r.config?.root || "";
     setQuality(state.qualityHigh);
     setBestImage(r.config?.best_image !== false);
+    setDedupCheck(r.config?.dedup_check !== false);
   } catch (e) {
     $("destPath").placeholder = "读取失败";
   }
@@ -801,6 +857,16 @@ function setBestImage(on) {
 
 $("setBestImage").addEventListener("click", () => setBestImage(!state.bestImage));
 
+function setDedupCheck(on) {
+  state.dedupCheck = on;
+  const s = $("setDedupCheck");
+  if (!s) return;
+  s.classList.toggle("is-on", on);
+  s.setAttribute("aria-checked", on ? "true" : "false");
+}
+
+$("setDedupCheck")?.addEventListener("click", () => setDedupCheck(!state.dedupCheck));
+
 $("openSettings").addEventListener("click", () => {
   loadSettings().then(() => $("settings").showModal());
 });
@@ -815,7 +881,9 @@ $("saveSettings").addEventListener("click", async (ev) => {
     workers: Number($("setWorkers").value) || 3,
     quality: state.qualityHigh ? "high" : "normal",
     best_image: state.bestImage,
+    dedup_check: state.dedupCheck !== false,
     xhs_cookie: $("setXhsCookie").value.trim(),
+    weibo_cookie: $("setWeiboCookie")?.value.trim() || "",
   };
   await api("/api/settings", payload);
   await api("/api/apply-quality", { high: state.qualityHigh });
@@ -934,6 +1002,7 @@ async function loadGallery(force) {
     const qs = new URLSearchParams({ offset: "0", limit: String(g.limit), sort: g.sort || "newest" });
     if (g.type !== "all") qs.set("type", g.type);
     if (g.folder) qs.set("folder", g.folder);
+    if (g.platform) qs.set("platform", g.platform);
     if (g.q) qs.set("q", g.q);
     if (force) qs.set("refresh", "1");
     const r = await api("/api/gallery?" + qs.toString());
@@ -973,6 +1042,7 @@ async function loadMoreGallery() {
     const qs = new URLSearchParams({ offset: String(g.offset), limit: String(g.limit), sort: g.sort || "newest" });
     if (g.type !== "all") qs.set("type", g.type);
     if (g.folder) qs.set("folder", g.folder);
+    if (g.platform) qs.set("platform", g.platform);
     if (g.q) qs.set("q", g.q);
     const r = await api("/api/gallery?" + qs.toString());
     if (token !== g.token) return;
@@ -1008,9 +1078,10 @@ function renderGallery() {
   const total = (g.counts && g.counts.filtered) ?? g.posts.length;
   const bits = [`${total} 条作品`];
   if (g.folder) {
-    const c = g.creators.find((x) => x.folder === g.folder);
-    if (c) bits.push(c.remark || c.nickname || g.folder);
+    const c = g.creators.find((x) => x.folder === g.folder || x.group === g.folder);
+    if (c) bits.push(c.display_name || c.remark || c.nickname || g.folder);
   }
+  if (g.platform) bits.push(platformLabel(g.platform));
   if (g.q) bits.push(`搜「${g.q}」`);
   $("feedMeta").textContent = g.posts.length ? bits.join(" · ") : "还没有作品";
   renderFeedGrid();
@@ -1040,10 +1111,11 @@ function renderCreatorOptions() {
   sel.innerHTML = "";
   sel.append(new Option("全部博主", ""));
   for (const c of g.creators) {
-    if (!c.folder) continue;
-    const baseName = c.remark ? `${c.remark} (${c.nickname || c.folder})` : (c.nickname || c.folder);
+    if (!c.folder && !c.group) continue;
+    const val = c.folder || c.group;
+    const baseName = c.display_name || (c.remark ? `${c.remark} (${c.nickname || c.folder})` : (c.nickname || c.folder));
     const label = `${baseName}${c.posts ? ` (${c.posts})` : ""}`;
-    sel.append(new Option(label, c.folder));
+    sel.append(new Option(label, val));
   }
   sel.value = cur;
 }
@@ -1095,7 +1167,7 @@ function creatorCard(c) {
   body.append(avatarBox(c.cover, c.nickname, "wall-avatar"));
 
   const info = mk("div", "wall-info");
-  const displayName = c.remark || c.nickname || c.folder || "未命名博主";
+  const displayName = c.display_name || c.group || c.remark || c.nickname || c.folder || "未命名博主";
   info.append(mk("div", "wall-name", displayName));
   const bits = [];
   const works = c.posts || c.last_count || 0;
@@ -1105,10 +1177,18 @@ function creatorCard(c) {
   if (!c.local) bits.push("本地还没有");
   info.append(mk("div", "wall-meta", bits.join(" · ") || "等待下载"));
   const when = c.last_active || c.last_download_at || c.last_parsed_at || "";
-  const subText = c.remark && c.nickname && c.remark !== c.nickname
+  const subText = c.remark && c.nickname && c.remark !== c.nickname && !c.group
     ? `原名 ${c.nickname}${when ? " · " + when.slice(0, 10) : ""}`
     : (when ? `最近 ${when.slice(0, 16)}` : (c.local ? "" : "只记了主页，还没解析过"));
   info.append(mk("div", "wall-sub", subText));
+  const plats = (c.platforms || []).filter(Boolean);
+  if (plats.length) {
+    const pills = mk("div", "plat-pills");
+    for (const pl of plats) {
+      pills.append(mk("span", `plat-badge is-${pl}`, platformLabel(pl)));
+    }
+    info.append(pills);
+  }
   body.append(info);
 
   card.append(cover, shade, body);
@@ -1191,6 +1271,7 @@ async function promptCreatorRemark(c) {
     const r = await api("/api/creators/remark", {
       sec_uid: c.sec_uid || "",
       folder: c.folder || "",
+      group: c.group || "",
       nickname: c.nickname || "",
       uid: c.uid || "",
       remark,
@@ -1200,8 +1281,10 @@ async function promptCreatorRemark(c) {
       return false;
     }
     c.remark = r.remark || "";
-    if (state.lib && ((c.sec_uid && state.lib.sec_uid === c.sec_uid) || (c.folder && state.lib.folder === c.folder))) {
+    if (c.group && remark) c.group = remark;
+    if (state.lib && ((c.group && state.lib.group === c.group) || (c.sec_uid && state.lib.sec_uid === c.sec_uid) || (c.folder && state.lib.folder === c.folder))) {
       state.lib.remark = c.remark;
+      if (remark && state.lib.group) state.lib.group = remark;
     }
     showToast(c.remark ? `已备注为「${c.remark}」` : "已清除备注");
     state.gallery.dirty = true;
@@ -1222,32 +1305,38 @@ function openCreator(c) {
     return;
   }
   const lib = state.lib;
-  lib.key = c.sec_uid || c.folder || c.nickname || "";
+  lib.key = c.group || c.sec_uid || c.folder || c.nickname || "";
+  lib.group = c.group || "";
   lib.folder = c.folder || "";
   lib.path = c.path || "";
+  lib.folders = c.folders || (c.folder ? [c.folder] : []);
   lib.nickname = c.nickname || "";
   lib.remark = c.remark || "";
   lib.uid = c.uid || "";
   lib.sec_uid = c.sec_uid || "";
   lib.url = c.url || "";
+  lib.accounts = c.accounts || [];
+  lib.platforms = c.platforms || [];
   lib.tab = c.last_tab === "favorite" ? "favorite" : "post";
   lib.posts = [];
   lib.filter = "all";
+  lib.platformFilter = "all";
   lib.q = "";
   lib.sort = "newest";
   lib.shown = 60;
 
   $("libSearch").value = "";
   if ($("libSort")) $("libSort").value = "newest";
-  fillLibAvatar(c.cover || "", lib.remark || lib.nickname);
-  $("libTitle").textContent = lib.remark || lib.nickname || "未命名博主";
-  $("libUid").textContent = lib.remark && lib.nickname && lib.remark !== lib.nickname
+  fillLibAvatar(c.cover || "", lib.group || lib.remark || lib.nickname);
+  $("libTitle").textContent = lib.group || lib.remark || lib.nickname || "未命名博主";
+  $("libUid").textContent = lib.remark && lib.nickname && lib.remark !== lib.nickname && !lib.group
     ? `原名 ${lib.nickname}${c.uid ? ` · UID ${c.uid}` : ""}`
     : (c.uid ? `UID ${c.uid}` : "CREATOR");
+  renderLibAccountsBar();
   $("libMeta").textContent = "正在读取本地作品…";
   $("creatorStats").innerHTML = "";
-  $("libBrowseHome").hidden = !lib.sec_uid;
-  $("libNewest").hidden = !lib.sec_uid;
+  $("libBrowseHome").hidden = !lib.sec_uid && !lib.accounts.length;
+  $("libNewest").hidden = !lib.sec_uid && !lib.accounts.length;
   $("libFolder").disabled = !lib.path;
   $("postGrid").innerHTML = "";
   $("libMore").hidden = true;
@@ -1258,10 +1347,63 @@ function openCreator(c) {
   refreshLibrary();
 }
 
+function renderLibAccountsBar() {
+  const bar = $("libAccountsBar");
+  if (!bar) return;
+  const accs = state.lib.accounts || [];
+  if (!accs.length) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = "";
+  for (const acc of accs) {
+    const chip = mk("button", "lib-acc-chip");
+    chip.type = "button";
+    const pl = acc.platform || "";
+    const badge = mk("span", `plat-badge is-${pl}`, platformLabel(pl) || "账号");
+    const txt = mk("span", "", acc.nickname || acc.uid || acc.sec_uid || "主页");
+    chip.append(badge, txt);
+    chip.title = "点击预览或同步该平台账号";
+    chip.addEventListener("click", (ev) => {
+      openContextMenu(ev.clientX, ev.clientY, [
+        { label: `预览 ${platformLabel(pl) || ""} 主页`, onClick: () => openAccountDiscover(acc) },
+        { label: `同步 ${platformLabel(pl) || ""} 最新作品`, onClick: () => jumpParseAccount(acc) },
+      ]);
+    });
+    bar.append(chip);
+  }
+}
+
+function openAccountDiscover(acc) {
+  if (!acc || !acc.sec_uid) return;
+  setView("discover");
+  if (acc.sec_uid.startsWith("xhs_")) {
+    openDiscoverUser("xhs", acc.sec_uid.slice(4), acc.nickname, "", acc.url);
+  } else if (acc.sec_uid.startsWith("wb_")) {
+    openDiscoverUser("weibo", acc.sec_uid.slice(3), acc.nickname, "", acc.url);
+  } else {
+    openDiscoverUser("douyin", acc.sec_uid, acc.nickname, "", acc.url);
+  }
+}
+
+function jumpParseAccount(acc) {
+  if (!acc) return;
+  if (state.running) { showToast("正在下载，等下载完再解析新的"); return; }
+  if (state.parseJob) { showToast("上一个还在解析，等它跑完再换链接"); return; }
+  setView("download");
+  setMode("user");
+  state.tab = acc.last_tab === "favorite" ? "favorite" : "post";
+  $("link").value = acc.url || acc.sec_uid;
+  doParse();
+}
+
 async function refreshLibrary(force) {
   const lib = state.lib;
   if (!lib.key) return;
   const q = new URLSearchParams();
+  if (lib.group) q.set("group", lib.group);
   if (lib.folder) q.set("folder", lib.folder);
   if (lib.sec_uid) q.set("sec_uid", lib.sec_uid);
   if (force) q.set("refresh", "1");
@@ -1275,13 +1417,20 @@ async function refreshLibrary(force) {
     lib.files = r.files || 0;
     lib.bytes = r.bytes || 0;
     lib.exists = !!r.exists;
+    if (r.group !== undefined) lib.group = r.group || "";
     lib.folder = r.folder || lib.folder;
     lib.path = r.path || lib.path;
+    if (r.folders) lib.folders = r.folders;
+    if (r.accounts) lib.accounts = r.accounts;
+    if (r.platforms) lib.platforms = r.platforms;
     if (r.nickname) lib.nickname = r.nickname;
     lib.remark = r.remark || "";
     if (r.sec_uid) lib.sec_uid = r.sec_uid;
     if (r.url) lib.url = r.url;
     $("libFolder").disabled = !lib.path;
+    $("libBrowseHome").hidden = !lib.sec_uid && !lib.accounts.length;
+    $("libNewest").hidden = !lib.sec_uid && !lib.accounts.length;
+    renderLibAccountsBar();
     renderLibrary();
   } catch (e) {
     $("libMeta").textContent = "读取失败：" + e.message;
@@ -1291,10 +1440,12 @@ async function refreshLibrary(force) {
 function renderLibrary() {
   const lib = state.lib;
   const posts = lib.posts;
-  $("libTitle").textContent = lib.remark || lib.nickname || "未命名博主";
-  $("libUid").textContent = lib.remark && lib.nickname && lib.remark !== lib.nickname
-    ? `原名 ${lib.nickname}${lib.uid ? ` · UID ${lib.uid}` : ""}`
-    : (lib.uid ? `UID ${lib.uid}` : "CREATOR");
+  $("libTitle").textContent = lib.group || lib.remark || lib.nickname || "未命名博主";
+  $("libUid").textContent = lib.group
+    ? `聚合画廊 · ${lib.accounts.length} 个平台账号 · ${lib.folders.length || 1} 个本地目录`
+    : (lib.remark && lib.nickname && lib.remark !== lib.nickname
+      ? `原名 ${lib.nickname}${lib.uid ? ` · UID ${lib.uid}` : ""}`
+      : (lib.uid ? `UID ${lib.uid}` : "CREATOR"));
   $("libMeta").textContent = lib.exists
     ? `${posts.length} 条作品 · ${lib.files} 个文件${lib.bytes ? " · " + fmtBytes(lib.bytes) : ""}`
     : "本地还没有她的作品，可以点「下载最新作品」拉一次";
@@ -1315,8 +1466,29 @@ function renderLibrary() {
     stats.append(box);
   }
 
-  const counts = { all: posts.length, 视频: 0, 图集: 0, 实况: 0 };
-  for (const p of posts) counts[p.type] = (counts[p.type] || 0) + 1;
+  const platBar = $("libPlatformFilters");
+  const platCounts = { all: posts.length, douyin: 0, xhs: 0, weibo: 0 };
+  for (const p of posts) {
+    if (p.platform) platCounts[p.platform] = (platCounts[p.platform] || 0) + 1;
+  }
+  const activePlats = ["douyin", "xhs", "weibo"].filter((k) => platCounts[k] > 0);
+  if (platBar) {
+    platBar.hidden = activePlats.length <= 1;
+    platBar.querySelectorAll(".tab").forEach((b) => {
+      const pf = b.dataset.pf;
+      const n = pf === "all" ? platCounts.all : (platCounts[pf] || 0);
+      b.classList.toggle("is-on", pf === lib.platformFilter);
+      b.textContent = pf === "all" ? `全部来源 ${n}` : `${platformLabel(pf)} ${n}`;
+      b.hidden = pf !== "all" && n === 0;
+    });
+  }
+
+  const platScoped = lib.platformFilter === "all"
+    ? posts
+    : posts.filter((p) => p.platform === lib.platformFilter);
+
+  const counts = { all: platScoped.length, 视频: 0, 图集: 0, 实况: 0 };
+  for (const p of platScoped) counts[p.type] = (counts[p.type] || 0) + 1;
   document.querySelectorAll("#libFilters .tab").forEach((b) => {
     const t = b.dataset.ft;
     const n = t === "all" ? counts.all : (counts[t] || 0);
@@ -1326,7 +1498,7 @@ function renderLibrary() {
   });
 
   const needle = (lib.q || "").trim().toLowerCase();
-  const list = posts.filter((p) => {
+  const list = platScoped.filter((p) => {
     if (lib.filter !== "all" && p.type !== lib.filter) return false;
     if (needle && !String(p.title || "").toLowerCase().includes(needle)) return false;
     return true;
@@ -1436,8 +1608,11 @@ function postTile(p, opts) {
   const badge = mk("span", "post-badge", p.type);
   badge.dataset.type = p.type;
   cover.append(badge);
+  if (p.platform && platformLabel(p.platform)) {
+    cover.append(mk("span", `post-plat is-${p.platform}`, platformLabel(p.platform)));
+  }
   if (o.creator && p.creator) {
-    cover.append(mk("span", "post-owner", p.creator.remark || p.creator.nickname || p.creator.folder || ""));
+    cover.append(mk("span", "post-owner", p.creator.display_name || p.creator.remark || p.creator.nickname || p.creator.folder || ""));
   }
   if (p.files && p.files.length) {
     const del = mk("button", "post-del");
@@ -1699,6 +1874,7 @@ function openViewer(post) {
   $("viewerTitle").textContent = post.title || "";
   $("viewerMeta").textContent = [
     state.viewer.creator,
+    platformLabel(post.platform),
     post.type,
     (post.time || "").slice(0, 16),
   ].filter(Boolean).join(" · ");
@@ -2290,6 +2466,11 @@ $("galCreator").addEventListener("change", (e) => {
   reloadGallery();
 });
 
+$("galPlatform")?.addEventListener("change", (e) => {
+  state.gallery.platform = e.target.value || "";
+  reloadGallery();
+});
+
 $("galSort").addEventListener("change", (e) => {
   state.gallery.sort = e.target.value || "newest";
   reloadGallery();
@@ -2311,6 +2492,14 @@ $("libFilters").addEventListener("click", (e) => {
   const b = e.target.closest(".tab");
   if (!b || b.disabled) return;
   state.lib.filter = b.dataset.ft;
+  state.lib.shown = 60;
+  renderLibrary();
+});
+
+$("libPlatformFilters")?.addEventListener("click", (e) => {
+  const b = e.target.closest(".tab");
+  if (!b || b.disabled) return;
+  state.lib.platformFilter = b.dataset.pf || "all";
   state.lib.shown = 60;
   renderLibrary();
 });
@@ -2340,46 +2529,284 @@ $("libSort").addEventListener("change", (e) => {
   renderLibrary();
 });
 
-$("libBrowseHome").addEventListener("click", () => {
+$("libBrowseHome").addEventListener("click", (ev) => {
   const lib = state.lib;
+  const accs = (lib.accounts || []).filter((a) => a.sec_uid);
+  if (accs.length > 1) {
+    openContextMenu(ev.clientX, ev.clientY, accs.map((a) => ({
+      label: `预览 ${platformLabel(a.platform) || ""}（${a.nickname || a.uid || ""}）`,
+      onClick: () => openAccountDiscover(a),
+    })));
+    return;
+  }
+  if (accs.length === 1) {
+    openAccountDiscover(accs[0]);
+    return;
+  }
   if (!lib.sec_uid) {
     showToast("还没有记录她的主页链接：去「发现 → + 指定链接下载」贴一次主页链接，就会记住。");
     return;
   }
-  setView("discover");
-  if (lib.sec_uid.startsWith("xhs_")) {
-    openDiscoverUser("xhs", lib.sec_uid.slice(4), lib.nickname, "", lib.url);
-  } else {
-    openDiscoverUser("douyin", lib.sec_uid, lib.nickname, "", lib.url);
-  }
+  openAccountDiscover({ sec_uid: lib.sec_uid, nickname: lib.nickname, url: lib.url });
 });
 
 $("libRemark")?.addEventListener("click", () => {
   const lib = state.lib;
-  if (!lib.sec_uid && !lib.folder) return;
+  if (!lib.sec_uid && !lib.folder && !lib.group) return;
   promptCreatorRemark(lib);
 });
 
-$("libNewest").addEventListener("click", () => {
+$("libNewest").addEventListener("click", (ev) => {
   const lib = state.lib;
+  const accs = (lib.accounts || []).filter((a) => a.sec_uid);
+  if (accs.length > 1) {
+    openContextMenu(ev.clientX, ev.clientY, accs.map((a) => ({
+      label: `同步 ${platformLabel(a.platform) || ""}（${a.nickname || a.uid || ""}）`,
+      onClick: () => jumpParseAccount(a),
+    })));
+    return;
+  }
+  if (accs.length === 1) {
+    jumpParseAccount(accs[0]);
+    return;
+  }
   if (!lib.sec_uid) {
     showToast("还没有记录她的主页链接：去「下载」页贴一次主页链接，就会记住。");
     return;
   }
-  if (state.running) {
-    showToast("正在下载，等下载完再解析新的");
-    return;
-  }
-  if (state.parseJob) {
-    showToast("上一个还在解析，等它跑完再换链接");
-    return;
-  }
-  setView("download");
-  setMode("user");
-  state.tab = lib.tab;
-  $("link").value = lib.url || lib.sec_uid;
-  doParse();
+  jumpParseAccount({ sec_uid: lib.sec_uid, url: lib.url, last_tab: lib.tab });
 });
+
+/* ---------------- 关联多平台账号 & 内容查重弹窗 ---------------- */
+
+async function openLinkAccountsDialog() {
+  const lib = state.lib;
+  if (!lib.key) return;
+  let allCreators = state.gallery.creators || [];
+  if (!allCreators.length) {
+    try {
+      const r = await api("/api/creators");
+      if (r.ok) allCreators = r.creators || [];
+    } catch (e) { /* 忽略 */ }
+  }
+
+  $("linkGroupName").value = lib.group || lib.remark || lib.nickname || lib.folder || "";
+  $("linkNewUrl").value = "";
+
+  const tfSel = $("linkTargetFolder");
+  tfSel.innerHTML = "";
+  const folderSet = new Set([...(lib.folders || []), lib.folder].filter(Boolean));
+  for (const fn of folderSet) tfSel.append(new Option(fn, fn));
+  for (const c of allCreators) {
+    if (c.folder && !folderSet.has(c.folder)) {
+      folderSet.add(c.folder);
+      tfSel.append(new Option(c.folder, c.folder));
+    }
+  }
+  if (!folderSet.size) tfSel.append(new Option("自动新建目录", ""));
+  tfSel.value = lib.folder || "";
+
+  const curWrap = $("linkCurrentAccounts");
+  curWrap.innerHTML = "";
+  const curSecs = new Set();
+  const accs = lib.accounts || [];
+  if (!accs.length) {
+    curWrap.append(mk("div", "meta", lib.folder ? `当前为本地目录「${lib.folder}」` : "暂无关联账号"));
+  } else {
+    for (const acc of accs) {
+      if (acc.sec_uid) curSecs.add(acc.sec_uid);
+      const row = mk("div", "link-acc-row");
+      const left = mk("div", "discover-user-id");
+      left.append(mk("span", `plat-badge is-${acc.platform || ""}`, platformLabel(acc.platform) || "账号"));
+      left.append(mk("span", "", `${acc.nickname || acc.uid || acc.sec_uid}${acc.folder ? ` (${acc.folder})` : ""}`));
+      row.append(left);
+      if (accs.length > 1 || lib.group) {
+        const rm = mk("button", "mini", "解除关联");
+        rm.type = "button";
+        rm.addEventListener("click", async () => {
+          const res = await api("/api/creators/unlink", { sec_uid: acc.sec_uid, folder: acc.folder });
+          if (res.ok) {
+            showToast("已解除关联");
+            $("linkAccountsDialog").close();
+            state.gallery.dirty = true;
+            await refreshLibrary(true);
+          }
+        });
+        row.append(rm);
+      }
+      curWrap.append(row);
+    }
+  }
+
+  const candWrap = $("linkMergeCandidates");
+  candWrap.innerHTML = "";
+  let candCount = 0;
+  for (const c of allCreators) {
+    if (c.sec_uid && curSecs.has(c.sec_uid)) continue;
+    if (c.group && lib.group && c.group === lib.group) continue;
+    if (!c.sec_uid && c.folder && (lib.folders || []).includes(c.folder)) continue;
+    candCount += 1;
+    const label = document.createElement("label");
+    label.className = "link-merge-row";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.dataset.sec = c.sec_uid || "";
+    cb.dataset.folder = c.folder || "";
+    const plats = (c.platforms || []).map(platformLabel).filter(Boolean).join("/") || "本地";
+    const span = mk("span", "", `${c.display_name || c.remark || c.nickname || c.folder} [${plats}${c.posts ? ` · ${c.posts}作品` : ""}]`);
+    label.append(cb, span);
+    candWrap.append(label);
+  }
+  if (!candCount) {
+    candWrap.append(mk("div", "meta", "暂无其他可合并的画廊博主"));
+  }
+
+  $("linkAccountsDialog").showModal();
+}
+
+$("libLinkAccounts")?.addEventListener("click", openLinkAccountsDialog);
+$("linkDlgClose")?.addEventListener("click", () => $("linkAccountsDialog").close());
+
+$("linkDlgSave")?.addEventListener("click", async () => {
+  const lib = state.lib;
+  const group = $("linkGroupName").value.trim();
+  if (!group) {
+    showToast("请先输入统一画廊名称");
+    return;
+  }
+  const secUids = new Set((lib.accounts || []).map((a) => a.sec_uid).filter(Boolean));
+  if (lib.sec_uid) secUids.add(lib.sec_uid);
+  const folders = new Set((lib.folders || []).filter(Boolean));
+  if (lib.folder) folders.add(lib.folder);
+
+  $("linkMergeCandidates").querySelectorAll("input:checked").forEach((cb) => {
+    if (cb.dataset.sec) secUids.add(cb.dataset.sec);
+    if (cb.dataset.folder) folders.add(cb.dataset.folder);
+  });
+
+  const btn = $("linkDlgSave");
+  btn.disabled = true;
+  btn.textContent = "保存中…";
+  try {
+    const r = await api("/api/creators/link", {
+      group,
+      target_folder: $("linkTargetFolder").value || "",
+      sec_uids: Array.from(secUids),
+      folders: Array.from(folders),
+      url: $("linkNewUrl").value.trim(),
+    });
+    if (!r.ok) {
+      showToast(r.message || "关联失败");
+      return;
+    }
+    lib.group = r.group || group;
+    lib.key = lib.group;
+    if (r.target_folder) lib.folder = r.target_folder;
+    $("linkAccountsDialog").close();
+    state.gallery.dirty = true;
+    await refreshLibrary(true);
+    showToast(`已关联到「${lib.group}」画廊`);
+  } catch (e) {
+    showToast("关联失败：" + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "保存关联";
+  }
+});
+
+async function runDedupScan() {
+  const lib = state.lib;
+  if (!lib.key) return;
+  $("dedupDialogTitle").textContent = `${lib.group || lib.remark || lib.nickname || "博主"} · 内容查重审查`;
+  $("dedupDialogMeta").textContent = "正在比对发布日期、图片大小/数量与视觉指纹，请稍候…";
+  $("dedupClusterList").innerHTML = '<div class="empty">正在扫描作品…</div>';
+  if (!$("dedupDialog").open) $("dedupDialog").showModal();
+
+  try {
+    const r = await api("/api/creator/dedup-scan", {
+      group: lib.group || "",
+      sec_uid: lib.sec_uid || "",
+      folder: lib.folder || "",
+    });
+    if (!r.ok) {
+      $("dedupDialogMeta").textContent = r.message || "扫描失败";
+      $("dedupClusterList").innerHTML = "";
+      return;
+    }
+    const groups = r.groups || [];
+    $("dedupDialogMeta").textContent = `已扫描 ${r.scanned_posts || 0} 条作品，发现 ${groups.length} 组疑似或确认重复内容`;
+    const list = $("dedupClusterList");
+    list.innerHTML = "";
+    if (!groups.length) {
+      list.append(mk("div", "empty", "太棒了，当前画廊没有发现重复作品。"));
+      return;
+    }
+    for (const grp of groups) {
+      const box = mk("div", "dedup-cluster");
+      const head = mk("div", "dedup-cluster-head");
+      head.append(mk("span", `plat-badge ${grp.level === "confirmed" ? "is-xhs" : "is-weibo"}`, grp.level === "confirmed" ? "视觉确认重复" : "特征高度相似"));
+      head.append(mk("span", "", grp.reason || ""));
+      box.append(head);
+
+      const itemsGrid = mk("div", "dedup-items");
+      for (const it of grp.items || []) {
+        const card = mk("div", `dedup-item${it.recommended_keep ? " is-keep" : ""}`);
+        if (it.cover) {
+          const img = document.createElement("img");
+          img.className = "dedup-thumb";
+          img.src = thumbURL(it.cover, 160);
+          img.loading = "lazy";
+          img.alt = "";
+          card.append(img);
+        }
+        const body = mk("div", "dedup-item-body");
+        const titleRow = mk("div", "dedup-item-title", it.title || it.key);
+        titleRow.title = it.title || it.key;
+        body.append(titleRow);
+        const infoParts = [
+          platformLabel(it.platform) || "本地",
+          it.date || "",
+          `${it.count || 0}个`,
+          fmtBytes(it.bytes || 0),
+        ].filter(Boolean);
+        body.append(mk("div", "dedup-item-meta", infoParts.join(" · ")));
+        if (it.recommended_keep) {
+          body.append(mk("div", "dedup-keep-tag", "建议保留（清晰度/体积最优）"));
+        } else {
+          const delBtn = mk("button", "mini danger", "移入回收站");
+          delBtn.type = "button";
+          delBtn.addEventListener("click", async () => {
+            const paths = (it.files || []).map((f) => f.path).filter(Boolean);
+            if (!paths.length) return;
+            if (!window.confirm(`确定把「${it.title || it.key}」（${paths.length} 个文件）移入回收站？`)) return;
+            delBtn.disabled = true;
+            const dr = await api("/api/post/delete", { paths });
+            if (dr.ok) {
+              card.remove();
+              state.gallery.dirty = true;
+              refreshLibrary(true);
+              showToast(`已移入回收站 ${dr.deleted || paths.length} 个文件`);
+            } else {
+              delBtn.disabled = false;
+              showToast(dr.message || "删除失败");
+            }
+          });
+          body.append(delBtn);
+        }
+        card.append(body);
+        itemsGrid.append(card);
+      }
+      box.append(itemsGrid);
+      list.append(box);
+    }
+  } catch (e) {
+    $("dedupDialogMeta").textContent = "扫描失败：" + e.message;
+  }
+}
+
+$("libDedupScan")?.addEventListener("click", runDedupScan);
+$("dedupRescanBtn")?.addEventListener("click", runDedupScan);
+$("dedupDlgClose")?.addEventListener("click", () => $("dedupDialog").close());
 
 /* ---------------- 实况照片 ---------------- */
 
@@ -3901,7 +4328,7 @@ window.addEventListener("beforeunload", sayBye);
 
 /* ---------------- 快捷操作 ---------------- */
 
-const DOUYIN_LINK = /(v\.douyin\.com|douyin\.com|iesdouyin\.com|xiaohongshu\.com|rednote\.com|xhslink\.(?:com|cn))/i;
+const DOUYIN_LINK = /(v\.douyin\.com|douyin\.com|iesdouyin\.com|xiaohongshu\.com|rednote\.com|xhslink\.(?:com|cn)|weibo\.com|weibo\.cn|m\.weibo\.cn|t\.cn)/i;
 
 // 粘贴链接或分享文案就自动解析，省掉一次点按
 $("link").addEventListener("paste", () => {
@@ -4218,7 +4645,7 @@ function renderDiscoverFollowing() {
     const metaParts = [];
     if (it.fans > 0) metaParts.push(`粉丝 ${fmtCount(it.fans)}`);
     if (it.aweme_count > 0) metaParts.push(`作品 ${fmtCount(it.aweme_count)}`);
-    if (!metaParts.length) metaParts.push(src === "xhs" ? "小红书博主" : "抖音博主");
+    if (!metaParts.length) metaParts.push(src === "xhs" ? "小红书博主" : (src === "weibo" ? "微博博主" : "抖音博主"));
     return `
       <article class="discover-follow-card">
         <div class="discover-follow-head">
@@ -4249,16 +4676,23 @@ async function loadDiscoverFollowing(reset) {
     bucket.items = [];
     bucket.cursor = "";
     bucket.offset = 0;
+    bucket.page = 1;
     bucket.hasMore = false;
     renderDiscoverFollowing();
   }
-  showDiscoverFollowHint(`正在加载${src === "xhs" ? "小红书" : "抖音"}关注的博主…`, false);
+  const srcName = src === "xhs" ? "小红书" : (src === "weibo" ? "微博" : "抖音");
+  showDiscoverFollowHint(`正在加载${srcName}关注的博主…`, false);
   $("discoverFollowRefresh").disabled = true;
   $("discoverFollowMore").hidden = true;
   try {
-    const url = src === "xhs"
-      ? `/api/discover/xhs/following?cursor=${encodeURIComponent(bucket.cursor)}`
-      : `/api/discover/douyin/following?offset=${encodeURIComponent(String(bucket.offset))}`;
+    let url = "";
+    if (src === "xhs") {
+      url = `/api/discover/xhs/following?cursor=${encodeURIComponent(bucket.cursor)}`;
+    } else if (src === "weibo") {
+      url = `/api/discover/weibo/following?page=${encodeURIComponent(String(bucket.page || 1))}`;
+    } else {
+      url = `/api/discover/douyin/following?offset=${encodeURIComponent(String(bucket.offset))}`;
+    }
     const r = await api(url);
     if (!r.ok) {
       showDiscoverFollowHint(r.message || "获取关注列表失败", true);
@@ -4274,10 +4708,11 @@ async function loadDiscoverFollowing(reset) {
       }
     }
     if (src === "xhs") bucket.cursor = r.cursor || "";
+    else if (src === "weibo") bucket.page = Number(r.page || bucket.page || 1) + 1;
     else bucket.offset = Number(r.offset || bucket.items.length);
     bucket.hasMore = Boolean(r.has_more);
     showDiscoverFollowHint(
-      bucket.items.length ? "" : `当前${src === "xhs" ? "小红书" : "抖音"}账号暂无关注博主`,
+      bucket.items.length ? "" : `当前${srcName}账号暂无关注博主`,
       false,
     );
     renderDiscoverFollowing();
@@ -4304,7 +4739,8 @@ document.querySelectorAll("#discoverFollowSourceTabs .tab").forEach((btn) => {
     if (!bucket.loaded && !bucket.loading) {
       loadDiscoverFollowing(true);
     } else if (!bucket.items.length) {
-      showDiscoverFollowHint(`当前${src === "xhs" ? "小红书" : "抖音"}账号暂无关注博主`, false);
+      const srcName = src === "xhs" ? "小红书" : (src === "weibo" ? "微博" : "抖音");
+      showDiscoverFollowHint(`当前${srcName}账号暂无关注博主`, false);
     }
   });
 });
@@ -4511,6 +4947,7 @@ async function loadDiscoverUserPage(reset) {
   discoverBrowse.loading = true;
   if (reset) {
     discoverBrowse.cursor = "";
+    discoverBrowse.page = 1;
     discoverBrowse.items = [];
     renderDiscoverUserGrid();
   }
@@ -4523,6 +4960,13 @@ async function loadDiscoverUserPage(reset) {
     if (discoverBrowse.platform === "xhs") {
       const qs = new URLSearchParams({ user_id: discoverBrowse.id, cursor: discoverBrowse.cursor });
       r = await api(`/api/discover/xhs/user?${qs.toString()}`);
+    } else if (discoverBrowse.platform === "weibo") {
+      const qs = new URLSearchParams({
+        uid: discoverBrowse.id,
+        page: String(discoverBrowse.page || 1),
+        since_id: discoverBrowse.cursor || "",
+      });
+      r = await api(`/api/discover/weibo/user?${qs.toString()}`);
     } else {
       r = await api(`/api/discover/douyin/user?sec_uid=${encodeURIComponent(discoverBrowse.id)}`);
     }
@@ -4549,6 +4993,7 @@ async function loadDiscoverUserPage(reset) {
       }
     }
     discoverBrowse.cursor = r.cursor || "";
+    if (r.page) discoverBrowse.page = Number(r.page);
     const existsCount = discoverBrowse.items.filter((x) => x.exists).length;
     const partialCount = discoverBrowse.items.filter((x) => !x.exists && x.download_state === "partial").length;
     const statusParts = [];
@@ -4560,7 +5005,7 @@ async function loadDiscoverUserPage(reset) {
       $("discoverUserHint").textContent = r.message || "暂无可显示的作品";
     }
     renderDiscoverUserGrid();
-    $("discoverUserMore").hidden = !(discoverBrowse.platform === "xhs" && r.has_more);
+    $("discoverUserMore").hidden = !((discoverBrowse.platform === "xhs" || discoverBrowse.platform === "weibo") && r.has_more);
   } catch (e) {
     $("discoverUserHint").className = "hint is-error";
     $("discoverUserHint").textContent = "加载失败：" + e.message;
@@ -4575,7 +5020,9 @@ function openDiscoverUser(platform, id, nickname, avatar, userUrl) {
   discoverBrowse.nickname = nickname || "博主主页";
   discoverBrowse.avatar = avatar || "";
   discoverBrowse.userUrl = userUrl || (
-    platform === "xhs" ? `https://www.xiaohongshu.com/user/profile/${id}` : `https://www.douyin.com/user/${id}`
+    platform === "xhs"
+      ? `https://www.xiaohongshu.com/user/profile/${id}`
+      : (platform === "weibo" ? `https://weibo.com/u/${id}` : `https://www.douyin.com/user/${id}`)
   );
   $("discoverXhsPane").hidden = true;
   $("discoverDyPane").hidden = true;
@@ -4642,8 +5089,8 @@ function renderPreviewSlide() {
 }
 
 function isVideoMediaUrl(u) {
-  return /\.mp4(\?|$)/i.test(u)
-    || /sns-video|douyinvod\.com|mime_type=video_mp4|\/video\/tos\//i.test(u);
+  return /\.(mp4|mov)(\?|$)/i.test(u)
+    || /sns-video|douyinvod\.com|weibocdn\.com|livephoto\.us\.sinaimg\.cn|mime_type=video_mp4|\/video\/tos\//i.test(u);
 }
 
 async function openDiscoverPreview(rawItem) {

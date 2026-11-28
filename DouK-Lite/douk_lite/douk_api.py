@@ -177,10 +177,13 @@ def parse_target(text, _depth=0):
         return None
 
     if _depth == 0:
-        from douk_lite import xhs_api
+        from douk_lite import weibo_api, xhs_api
         xhs_target = xhs_api.parse_xhs_target(text)
         if xhs_target:
             return xhs_target
+        wb_target = weibo_api.parse_weibo_target(text)
+        if wb_target:
+            return wb_target
 
     url = extract_url(text)
 
@@ -332,7 +335,13 @@ def normalize_item(item):
         downloads = [downloads]
     if not downloads:
         downloads = []
+    sec_uid = item.get("sec_uid") or ""
+    platform = item.get("platform") or (
+        "xhs" if str(sec_uid).startswith("xhs_")
+        else ("weibo" if str(sec_uid).startswith("wb_") else "douyin")
+    )
     return {
+        "platform": platform,
         "id": item.get("id") or "",
         "type": item.get("type") or "视频",
         "desc": item.get("desc") or "",
@@ -340,7 +349,7 @@ def normalize_item(item):
         "create_timestamp": item.get("create_timestamp") or 0,
         "nickname": item.get("nickname") or "",
         "uid": item.get("uid") or "",
-        "sec_uid": item.get("sec_uid") or "",
+        "sec_uid": sec_uid,
         "duration": item.get("duration") or "",
         "cover": item.get("static_cover") or item.get("dynamic_cover") or item.get("cover") or "",
         "is_top": 1 if str(item.get("is_top") or "0") == "1" else 0,
@@ -504,15 +513,19 @@ def remember_creator(items, tab="", downloaded=False, full=True):
         if sec.startswith("xhs_"):
             entry["platform"] = "xhs"
             entry["url"] = "https://www.xiaohongshu.com/user/profile/" + sec[4:]
+        elif sec.startswith("wb_"):
+            entry["platform"] = "weibo"
+            entry["url"] = "https://weibo.com/u/" + sec[3:]
         else:
             entry["platform"] = "douyin"
             entry["url"] = "https://www.douyin.com/user/" + sec
-        try:
-            tpl = config.load_config().get("folder_template") or ""
-            if "{date}" not in tpl:
-                entry["folder"] = config.render_folder_name(ordered[0], tpl)
-        except Exception:
-            pass
+        if not entry.get("target_folder"):
+            try:
+                tpl = config.load_config().get("folder_template") or ""
+                if "{date}" not in tpl:
+                    entry["folder"] = config.render_folder_name(ordered[0], tpl)
+            except Exception:
+                pass
         entry["last_active"] = now
         entry["last_parsed_at"] = now
         if downloaded:
