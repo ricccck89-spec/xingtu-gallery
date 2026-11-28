@@ -816,7 +816,7 @@ def fetch_homefeed(category="homefeed_recommend", cursor_score="", refresh_type=
     }
 
 
-def fetch_user_notes_page(user_id, cursor=""):
+def fetch_user_notes_page(user_id, cursor="", xsec_token=""):
     """快速拉取小红书博主主页一页笔记预览（不逐篇拉详情，供发现页浏览）。"""
     cfg = config.load_config()
     raw_cookie = (cfg.get("xhs_cookie") or "").strip()
@@ -834,6 +834,9 @@ def fetch_user_notes_page(user_id, cursor=""):
         "user_id": str(user_id or "").strip(),
         "image_scenes": "FD_WM_WEBP",
     }
+    if xsec_token:
+        params["xsec_token"] = str(xsec_token)
+        params["xsec_source"] = "pc_user"
     try:
         resp = _signed_request("GET", "/api/sns/web/v1/user_posted", params=params, raw_cookie=raw_cookie)
     except Exception as exc:

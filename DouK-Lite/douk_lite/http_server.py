@@ -529,8 +529,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/discover/xhs/user":
             uid = (query.get("user_id") or [""])[0]
             cursor = (query.get("cursor") or [""])[0]
+            xsec_token = (query.get("xsec_token") or [""])[0]
             sec = f"xhs_{uid}" if uid else ""
-            return self._json(_mark_discover_exists(xhs_api.fetch_user_notes_page(uid, cursor), sec))
+            return self._json(_mark_discover_exists(xhs_api.fetch_user_notes_page(uid, cursor, xsec_token=xsec_token), sec))
 
         if path == "/api/discover/xhs/note":
             nid = (query.get("id") or [""])[0]

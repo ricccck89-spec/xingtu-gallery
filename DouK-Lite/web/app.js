@@ -5108,6 +5108,7 @@ const discoverBrowse = {
   avatar: "",
   userUrl: "",
   cursor: "",
+  xsecToken: "",
   page: 1,
   hasMore: false,
   items: [],
@@ -5174,7 +5175,11 @@ async function loadDiscoverUserPage(reset) {
   try {
     let r;
     if (discoverBrowse.platform === "xhs") {
-      const qs = new URLSearchParams({ user_id: discoverBrowse.id, cursor: discoverBrowse.cursor });
+      const qs = new URLSearchParams({
+        user_id: discoverBrowse.id,
+        cursor: discoverBrowse.cursor,
+        xsec_token: discoverBrowse.xsecToken || "",
+      });
       r = await api(`/api/discover/xhs/user?${qs.toString()}`);
     } else if (discoverBrowse.platform === "weibo") {
       const qs = new URLSearchParams({
@@ -5286,6 +5291,12 @@ function openDiscoverUser(platform, id, nickname, avatar, userUrl) {
       ? `https://www.xiaohongshu.com/user/profile/${id}`
       : (platform === "weibo" ? `https://weibo.com/u/${id}` : `https://www.douyin.com/user/${id}`)
   );
+  discoverBrowse.xsecToken = "";
+  if (platform === "xhs" && discoverBrowse.userUrl) {
+    try {
+      discoverBrowse.xsecToken = new URL(discoverBrowse.userUrl).searchParams.get("xsec_token") || "";
+    } catch (e) { /* ignore */ }
+  }
   $("discoverXhsPane").hidden = true;
   if ($("discoverWbPane")) $("discoverWbPane").hidden = true;
   $("discoverDyPane").hidden = true;
@@ -5315,6 +5326,14 @@ $("discoverUserMore").addEventListener("click", () => loadDiscoverUserPage(false
 $("discoverUserLoadAll")?.addEventListener("click", loadAllDiscoverUserPages);
 $("discoverUserBatch").addEventListener("click", () => {
   if (discoverBrowse.userUrl) jumpToParse(discoverBrowse.userUrl, "user");
+});
+
+window.addEventListener("scroll", () => {
+  const pane = $("discoverUserPane");
+  if (!pane || pane.hidden || state.view !== "discover") return;
+  if (!discoverBrowse.hasMore || discoverBrowse.loading || discoverBrowse.loadingAll) return;
+  const remain = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
+  if (remain < 350) loadDiscoverUserPage(false);
 });
 
 function renderPreviewSlide() {
