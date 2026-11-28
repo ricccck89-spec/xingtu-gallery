@@ -398,6 +398,16 @@ def main():
     config.CREATORS_FILE = old_creators_file2
     state.invalidate_library()
 
+    # 14. 微博发现频道映射与关注动态登录校验
+    assert "beauty" in weibo_api.WEIBO_DISCOVER_CHANNELS and "friends" in weibo_api.WEIBO_DISCOVER_CHANNELS
+    old_cfg_file3 = config.CONFIG_FILE
+    td4 = Path(tempfile.mkdtemp(prefix="douk_wb_feed_"))
+    config.CONFIG_FILE = td4 / "config.json"
+    config.save_config({**config.DEFAULT_CONFIG, "weibo_cookie": ""})
+    wb_fr = weibo_api.fetch_weibo_discover_feed("friends")
+    assert wb_fr["ok"] is False and wb_fr.get("need_cookie") is True
+    config.CONFIG_FILE = old_cfg_file3
+
     print("ALL CORE TESTS PASS")
 
 

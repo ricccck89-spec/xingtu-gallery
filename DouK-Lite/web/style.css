@@ -3121,3 +3121,14 @@ pre.comfy-log {
   color: var(--ok);
   font-weight: 600;
 }
+
+.discover-hint-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.discover-hint-row .hint {
+  margin: 0;
+}

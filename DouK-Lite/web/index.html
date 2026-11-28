@@ -256,12 +256,13 @@
       <header class="view-head">
         <div>
           <h1>发现</h1>
-          <p class="view-sub">直接刷小红书主页推荐或按关键词找抖音博主，点一下即可整页解析下载</p>
+          <p class="view-sub">刷小红书推荐、微博频道、抖音关注动态，或直接查看你在三个平台关注的博主</p>
         </div>
         <div class="discover-head-actions">
           <div class="segmented" id="discoverPlatformTabs" role="tablist" aria-label="平台">
-            <button class="seg-btn is-on" data-dplat="xhs" role="tab" aria-selected="true" type="button">小红书主页推荐</button>
-            <button class="seg-btn" data-dplat="douyin" role="tab" aria-selected="false" type="button">抖音美女推荐</button>
+            <button class="seg-btn is-on" data-dplat="xhs" role="tab" aria-selected="true" type="button">小红书推荐</button>
+            <button class="seg-btn" data-dplat="weibo" role="tab" aria-selected="false" type="button">微博发现</button>
+            <button class="seg-btn" data-dplat="douyin" role="tab" aria-selected="false" type="button">抖音关注流</button>
             <button class="seg-btn" data-dplat="following" role="tab" aria-selected="false" type="button">我的关注</button>
           </div>
           <button class="ghost" id="toggleLinkParse" type="button">+ 指定链接下载</button>
@@ -393,19 +394,37 @@
         <button class="ghost lib-more" id="discoverXhsMore" type="button" hidden>加载更多</button>
       </div>
 
-      <div id="discoverDyPane" hidden>
+      <div id="discoverWbPane" hidden>
         <div class="discover-bar">
-          <div class="tabs discover-cats" id="discoverDyCats">
-            <button class="tab is-on" data-dycat="beauty" type="button">精选美女</button>
-            <button class="tab" data-dycat="outfit" type="button">穿搭御姐</button>
-            <button class="tab" data-dycat="dance" type="button">热舞颜值</button>
-            <button class="tab" data-dycat="photo" type="button">写真街拍</button>
+          <div class="tabs discover-cats" id="discoverWbCats">
+            <button class="tab is-on" data-wbcat="beauty" type="button">颜值</button>
+            <button class="tab" data-wbcat="fashion" type="button">时尚</button>
+            <button class="tab" data-wbcat="photo" type="button">摄影</button>
+            <button class="tab" data-wbcat="star" type="button">明星</button>
+            <button class="tab" data-wbcat="fitness" type="button">健身</button>
+            <button class="tab" data-wbcat="travel" type="button">旅游</button>
+            <button class="tab" data-wbcat="hot" type="button">热门</button>
+            <button class="tab" data-wbcat="friends" type="button">关注动态</button>
           </div>
           <div class="discover-tools">
-            <input id="discoverDyInput" class="discover-block-input" type="text" autocomplete="off" spellcheck="false"
-                   placeholder="自定义关键词（回车）" title="输入关键词筛选抖音美女视频">
-            <button class="ghost" id="discoverDyGo" type="button">筛选</button>
-            <button class="ghost" id="discoverDyRefresh" type="button">换一批</button>
+            <button class="ghost" id="discoverWbRefresh" type="button">换一批</button>
+          </div>
+        </div>
+        <div class="discover-hint-row">
+          <p class="hint" id="discoverWbHint" hidden></p>
+          <button class="mini" id="discoverWbCookieBtn" type="button" hidden>去填微博 Cookie</button>
+        </div>
+        <div class="discover-grid" id="discoverWbGrid"></div>
+        <button class="ghost lib-more" id="discoverWbMore" type="button" hidden>加载更多</button>
+      </div>
+
+      <div id="discoverDyPane" hidden>
+        <div class="discover-bar">
+          <div class="tabs discover-cats">
+            <button class="tab is-on" type="button">关注博主最新动态</button>
+          </div>
+          <div class="discover-tools">
+            <button class="ghost" id="discoverDyRefresh" type="button">刷新动态</button>
           </div>
         </div>
         <p class="hint" id="discoverDyHint" hidden></p>
@@ -426,7 +445,10 @@
             <button class="ghost" id="discoverFollowRefresh" type="button">刷新列表</button>
           </div>
         </div>
-        <p class="hint" id="discoverFollowHint" hidden></p>
+        <div class="discover-hint-row">
+          <p class="hint" id="discoverFollowHint" hidden></p>
+          <button class="mini" id="discoverFollowCookieBtn" type="button" hidden>去填微博 Cookie</button>
+        </div>
         <div class="discover-follow-grid" id="discoverFollowGrid"></div>
         <button class="ghost lib-more" id="discoverFollowMore" type="button" hidden>加载更多</button>
       </div>

@@ -583,14 +583,25 @@ class Handler(BaseHTTPRequestHandler):
                 page = 1
             return self._json(weibo_api.fetch_weibo_followings(page=page))
 
-        if path == "/api/discover/douyin/feed":
+        if path == "/api/discover/weibo/feed":
             cat = (query.get("category") or ["beauty"])[0]
-            kw = (query.get("keyword") or [""])[0]
+            max_id = (query.get("max_id") or ["0"])[0]
             try:
-                offset = int((query.get("offset") or ["0"])[0])
+                refresh = int((query.get("refresh") or ["0"])[0])
             except ValueError:
-                offset = 0
-            return self._json(douk_api.fetch_douyin_beauty_feed(cat, offset, kw))
+                refresh = 0
+            return self._json(weibo_api.fetch_weibo_discover_feed(cat, max_id=max_id, refresh=refresh))
+
+        if path == "/api/discover/douyin/feed":
+            try:
+                cursor = int((query.get("cursor") or query.get("offset") or ["0"])[0])
+            except ValueError:
+                cursor = 0
+            try:
+                level = int((query.get("level") or ["1"])[0])
+            except ValueError:
+                level = 1
+            return self._json(douk_api.fetch_douyin_follow_feed(cursor=cursor, level=level))
 
         if path == "/api/proxy/media":
             media_url = (query.get("url") or [""])[0]

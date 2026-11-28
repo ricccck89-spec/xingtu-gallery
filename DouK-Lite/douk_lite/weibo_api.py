@@ -722,6 +722,17 @@ def _resolve_self_weibo_uid(cookie):
             return uid
     except Exception:
         pass
+    try:
+        r = _weibo_json_get(f"{WB_WEB}/ajax/feed/allGroups?is_new_segment=1&fetch_hot=1", cookie)
+        for g in (r or {}).get("groups") or []:
+            for sub in g.get("group") or []:
+                gid = str(sub.get("gid") or "").strip()
+                if gid.startswith("10001") and len(gid) > 10 and gid[5:].isdigit():
+                    uid = gid[5:]
+                    _SELF_UID_CACHE[cookie] = uid
+                    return uid
+    except Exception:
+        pass
     return ""
 
 
@@ -731,6 +742,7 @@ def fetch_weibo_followings(page=1):
     if not cookie or not has_login:
         return {
             "ok": False,
+            "need_cookie": True,
             "message": "请先在右上角「设置 → 微博 Cookie」中填入 weibo.com 登录 Cookie（需含 SUB）",
             "items": [],
         }
@@ -739,6 +751,7 @@ def fetch_weibo_followings(page=1):
     if not uid:
         return {
             "ok": False,
+            "need_cookie": True,
             "message": "未能识别当前微博登录账号，请检查微博 Cookie 是否有效或已过期",
             "items": [],
         }
@@ -749,7 +762,7 @@ def fetch_weibo_followings(page=1):
         resp = _weibo_json_get(url, cookie, referer=f"{WB_WEB}/u/page/follow/{uid}")
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
-            return {"ok": False, "message": "微博 Cookie 已失效，请重新粘贴 weibo.com Cookie", "items": []}
+            return {"ok": False, "need_cookie": True, "message": "微博 Cookie 已失效，请重新粘贴 weibo.com Cookie", "items": []}
         return {"ok": False, "message": f"获取微博关注失败：HTTP {exc.code}", "items": []}
     except Exception as exc:
         return {"ok": False, "message": f"获取微博关注失败：{exc}", "items": []}
@@ -780,4 +793,117 @@ def fetch_weibo_followings(page=1):
         "items": items,
         "page": p,
         "has_more": bool(items and (next_cursor > 0 or (total_number and p * 20 < total_number))),
+    }
+
+
+WEIBO_DISCOVER_CHANNELS = {
+    "beauty": ("102803600165", "102803_ctg1_600165_-_ctg1_600165", "颜值"),
+    "fashion": ("1028034488", "102803_ctg1_4488_-_ctg1_4488", "时尚"),
+    "photo": ("1028034988", "102803_ctg1_4988_-_ctg1_4988", "摄影"),
+    "star": ("1028034288", "102803_ctg1_4288_-_ctg1_4288", "明星"),
+    "fitness": ("1028034788", "102803_ctg1_4788_-_ctg1_4788", "健身"),
+    "travel": ("1028032588", "102803_ctg1_2588_-_ctg1_2588", "旅游"),
+    "hot": ("102803", "102803", "热门"),
+    "friends": ("", "", "关注动态"),
+}
+
+
+def fetch_weibo_discover_feed(category="beauty", max_id="0", refresh=0):
+    """获取微博发现频道或登录账号关注动态流。"""
+    cat = category if category in WEIBO_DISCOVER_CHANNELS else "beauty"
+    cfg = config.load_config()
+    high_quality = cfg.get("quality", "high") == "high"
+
+    if cat == "friends":
+        cookie, has_login = _get_weibo_cookie(allow_visitor=False)
+        if not cookie or not has_login:
+            return {
+                "ok": False,
+                "need_cookie": True,
+                "message": "查看微博关注动态需要先填入微博 Cookie（需含 SUB）",
+                "items": [],
+            }
+        qs = urllib.parse.urlencode({
+            "list_id": "",
+            "refresh": "4",
+            "since_id": "0",
+            "max_id": str(max_id or "0"),
+            "count": "15",
+        })
+        url = f"{WB_WEB}/ajax/feed/unreadfriendstimeline?{qs}"
+        referer = f"{WB_WEB}/"
+    else:
+        gid, cid, _ = WEIBO_DISCOVER_CHANNELS[cat]
+        cookie, _ = _get_weibo_cookie(allow_visitor=True)
+        qs = urllib.parse.urlencode({
+            "since_id": "0",
+            "refresh": str(int(refresh or 0)),
+            "group_id": gid,
+            "containerid": cid,
+            "extparam": "discover|new_feed",
+            "max_id": str(max_id or "0"),
+            "count": "15",
+        })
+        url = f"{WB_WEB}/ajax/feed/hottimeline?{qs}"
+        referer = f"{WB_WEB}/hot"
+
+    try:
+        resp = _weibo_json_get(url, cookie, referer=referer)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return {
+                "ok": False,
+                "need_cookie": True,
+                "message": "微博接口需要登录态或 Cookie 已失效，请更新微博 Cookie",
+                "items": [],
+            }
+        return {"ok": False, "message": f"获取微博发现失败：HTTP {exc.code}", "items": []}
+    except Exception as exc:
+        return {"ok": False, "message": f"获取微博发现失败：{exc}", "items": []}
+
+    if not isinstance(resp, dict) or (resp.get("ok") is not None and resp.get("ok") != 1):
+        msg = (resp or {}).get("message") or (resp or {}).get("msg") or "获取微博内容失败"
+        return {"ok": False, "message": msg, "items": []}
+
+    statuses = resp.get("statuses") or []
+    out = []
+    for raw in statuses:
+        it = normalize_weibo_item(raw, allow_retweet=False, high_quality=high_quality)
+        if not it:
+            continue
+        user = raw.get("user") if isinstance(raw.get("user"), dict) else {}
+        uid = it.get("uid") or ""
+        avatar = str(user.get("avatar_hd") or user.get("avatar_large") or user.get("profile_image_url") or "").strip()
+        out.append({
+            "platform": "weibo",
+            "id": it["id"],
+            "mblogid": it.get("mblogid") or "",
+            "type": it["type"],
+            "title": it["desc"],
+            "cover": it["cover"],
+            "liked_count": str(raw.get("attitudes_count") or 0),
+            "user_id": uid,
+            "nickname": it["nickname"] or "微博用户",
+            "avatar": avatar,
+            "user_url": f"{WB_WEB}/u/{uid}" if uid else "",
+            "note_url": f"{WB_WEB}/{uid}/{it.get('mblogid') or it['id']}" if uid else "",
+            "downloads": it["downloads"],
+            "create_time": it["create_time"],
+            "create_timestamp": it["create_timestamp"],
+            "sec_uid": f"wb_{uid}" if uid else "",
+            "uid": uid,
+            "desc": it["desc"],
+        })
+
+    next_max = str(resp.get("max_id") or "").strip()
+    if not next_max and cat != "friends":
+        try:
+            next_max = str(int(max_id or 0) + 1)
+        except ValueError:
+            next_max = "1"
+    return {
+        "ok": True,
+        "items": out,
+        "max_id": next_max,
+        "has_more": bool(out and next_max and next_max != str(max_id or "")),
     }

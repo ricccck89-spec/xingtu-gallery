@@ -14,7 +14,7 @@ import urllib.request
 from datetime import datetime, timedelta
 
 from f2.apps.douyin.crawler import DouyinCrawler
-from f2.apps.douyin.model import PostDetail, QueryUser, UserFollowing, UserLike, UserPost
+from f2.apps.douyin.model import FollowFeed, PostDetail, QueryUser, UserFollowing, UserLike, UserPost
 from f2.apps.douyin.utils import ClientConfManager
 from f2.exceptions import (
     APIConnectionError,
@@ -780,16 +780,72 @@ def fetch_douyin_user_preview(sec_uid):
     }
 
 
-def fetch_douyin_beauty_feed(category="beauty", offset=0, keyword=""):
-    """内置 f2 引擎暂不提供抖音关键词推荐流，提示用户使用小红书发现或直接贴链接。"""
+def fetch_douyin_follow_feed(cursor=0, level=1, count=15):
+    """通过 f2 获取当前登录抖音账号关注博主的最新作品流。"""
+    cookie = config.cookie_header()
+    if not cookie:
+        return {
+            "ok": False,
+            "items": [],
+            "cursor": int(cursor or 0),
+            "level": int(level or 1),
+            "has_more": False,
+            "message": "请先配置抖音 Cookie 后查看抖音关注动态",
+        }
+
+    async def _go():
+        async with DouyinCrawler(_f2_kwargs()) as crawler:
+            return await crawler.fetch_follow_feed(
+                FollowFeed(cursor=int(cursor or 0), level=int(level or 1), count=int(count or 15))
+            )
+
+    try:
+        res = _run_async(_go()) or {}
+    except Exception as exc:
+        return {
+            "ok": False,
+            "items": [],
+            "cursor": int(cursor or 0),
+            "level": int(level or 1),
+            "has_more": False,
+            "message": f"获取抖音关注动态失败：{_translate_f2_error(exc)}",
+        }
+
+    items = []
+    for entry in res.get("data") or []:
+        if not isinstance(entry, dict):
+            continue
+        aw = entry.get("aweme") if isinstance(entry.get("aweme"), dict) else entry
+        if not isinstance(aw, dict) or not aw.get("aweme_id"):
+            continue
+        it = normalize_item(aw)
+        if not it.get("id"):
+            continue
+        author = aw.get("author") or {}
+        av_list = (author.get("avatar_thumb") or {}).get("url_list") or []
+        avatar = str(av_list[0]) if av_list else ""
+        stats = aw.get("statistics") or {}
+        items.append({
+            **it,
+            "title": it.get("desc") or "",
+            "avatar": avatar,
+            "liked_count": int(stats.get("digg_count") or 0),
+            "user_url": f"https://www.douyin.com/user/{it['sec_uid']}" if it.get("sec_uid") else "",
+        })
+
     return {
-        "ok": False,
-        "items": [],
-        "next_offset": int(offset or 0),
-        "has_more": False,
-        "query": (keyword or "").strip(),
-        "message": "已切换至内置 f2 引擎，抖音关键词推荐暂不可用（可切到小红书发现页，或用右上角「+ 指定链接下载」贴入抖音链接）",
+        "ok": True,
+        "items": items,
+        "cursor": int(res.get("cursor") or 0),
+        "level": int(res.get("level") or 1),
+        "has_more": bool(res.get("has_more")),
+        "message": "" if items else "暂无关注博主新动态",
     }
+
+
+def fetch_douyin_beauty_feed(category="beauty", offset=0, keyword=""):
+    """兼容旧接口：转发到抖音关注动态流。"""
+    return fetch_douyin_follow_feed(cursor=offset)
 
 
 _DY_SELF_UID_CACHE = {}
