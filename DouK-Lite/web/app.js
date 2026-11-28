@@ -43,6 +43,12 @@ const state = {
     dyLoaded: false,
     dyLoading: false,
     dyItems: [],
+    followSource: "xhs",
+    followSearch: "",
+    follow: {
+      xhs: { items: [], cursor: "", hasMore: false, loaded: false, loading: false },
+      douyin: { items: [], offset: 0, hasMore: false, loaded: false, loading: false },
+    },
   },
   creators: [],
   selected: new Set(),
@@ -86,7 +92,7 @@ const PLACEHOLDER = {
 };
 
 const HINT = {
-  work: "支持抖音 / 小红书，例如：https://v.douyin.com/xxxxxxx/ 或 https://xhslink.com/...",
+  work: "支持抖音 / 小红书，例如：https://v.douyin.com/xxxxxxx/ 或 https://xhslink.com/... / https://xhslink.cn/...",
   user: "支持抖音 / 小红书博主主页，例如：https://www.douyin.com/user/... 或 https://www.xiaohongshu.com/user/profile/...",
 };
 
@@ -3895,7 +3901,7 @@ window.addEventListener("beforeunload", sayBye);
 
 /* ---------------- 快捷操作 ---------------- */
 
-const DOUYIN_LINK = /(v\.douyin\.com|douyin\.com|iesdouyin\.com|xiaohongshu\.com|rednote\.com|xhslink\.com)/i;
+const DOUYIN_LINK = /(v\.douyin\.com|douyin\.com|iesdouyin\.com|xiaohongshu\.com|rednote\.com|xhslink\.(?:com|cn))/i;
 
 // 粘贴链接或分享文案就自动解析，省掉一次点按
 $("link").addEventListener("paste", () => {
@@ -4172,12 +4178,162 @@ document.querySelectorAll("#discoverPlatformTabs [data-dplat]").forEach((btn) =>
     });
     $("discoverXhsPane").hidden = plat !== "xhs";
     $("discoverDyPane").hidden = plat !== "douyin";
+    $("discoverFollowingPane").hidden = plat !== "following";
     if (plat === "xhs" && !state.discover.loaded && !state.discover.loading) {
       loadXhsHomefeed(true);
     } else if (plat === "douyin" && !state.discover.dyLoaded && !state.discover.dyLoading) {
       loadDouyinBeautyFeed(true);
+    } else if (plat === "following") {
+      const bucket = state.discover.follow[state.discover.followSource];
+      if (!bucket.loaded && !bucket.loading) {
+        loadDiscoverFollowing(true);
+      }
     }
   });
+});
+
+function showDiscoverFollowHint(msg, isError) {
+  const el = $("discoverFollowHint");
+  el.hidden = !msg;
+  el.textContent = msg || "";
+  el.className = isError ? "hint is-error" : "hint";
+}
+
+function renderDiscoverFollowing() {
+  const src = state.discover.followSource;
+  const bucket = state.discover.follow[src];
+  const grid = $("discoverFollowGrid");
+  const q = (state.discover.followSearch || "").trim().toLowerCase();
+  const rows = (bucket.items || [])
+    .map((it, idx) => ({ it, idx }))
+    .filter(({ it }) => {
+      if (!q) return true;
+      return `${it.nickname || ""} ${it.desc || ""}`.toLowerCase().includes(q);
+    });
+  if (!rows.length) {
+    grid.innerHTML = "";
+    return;
+  }
+  grid.innerHTML = rows.map(({ it, idx }) => {
+    const metaParts = [];
+    if (it.fans > 0) metaParts.push(`粉丝 ${fmtCount(it.fans)}`);
+    if (it.aweme_count > 0) metaParts.push(`作品 ${fmtCount(it.aweme_count)}`);
+    if (!metaParts.length) metaParts.push(src === "xhs" ? "小红书博主" : "抖音博主");
+    return `
+      <article class="discover-follow-card">
+        <div class="discover-follow-head">
+          ${it.avatar
+            ? `<img class="discover-follow-avatar" src="${escapeHtml(proxyImg(it.avatar))}" loading="lazy" alt="">`
+            : `<div class="discover-follow-avatar is-empty">${escapeHtml((it.nickname || "?").slice(0, 1))}</div>`}
+          <div class="discover-follow-id">
+            <h3 class="discover-follow-name">${escapeHtml(it.nickname || "未命名博主")}</h3>
+            <div class="discover-follow-meta">${escapeHtml(metaParts.join(" · "))}</div>
+          </div>
+        </div>
+        <p class="discover-follow-desc">${escapeHtml(it.desc || "暂无简介")}</p>
+        <div class="discover-actions">
+          <button class="mini" data-dfollow-user="${idx}" type="button">看Ta主页</button>
+          <button class="mini" data-dfollow-parse="${idx}" type="button">整页解析</button>
+        </div>
+      </article>
+    `;
+  }).join("");
+}
+
+async function loadDiscoverFollowing(reset) {
+  const src = state.discover.followSource;
+  const bucket = state.discover.follow[src];
+  if (bucket.loading) return;
+  bucket.loading = true;
+  if (reset) {
+    bucket.items = [];
+    bucket.cursor = "";
+    bucket.offset = 0;
+    bucket.hasMore = false;
+    renderDiscoverFollowing();
+  }
+  showDiscoverFollowHint(`正在加载${src === "xhs" ? "小红书" : "抖音"}关注的博主…`, false);
+  $("discoverFollowRefresh").disabled = true;
+  $("discoverFollowMore").hidden = true;
+  try {
+    const url = src === "xhs"
+      ? `/api/discover/xhs/following?cursor=${encodeURIComponent(bucket.cursor)}`
+      : `/api/discover/douyin/following?offset=${encodeURIComponent(String(bucket.offset))}`;
+    const r = await api(url);
+    if (!r.ok) {
+      showDiscoverFollowHint(r.message || "获取关注列表失败", true);
+      return;
+    }
+    bucket.loaded = true;
+    const incoming = r.items || [];
+    const seen = new Set(bucket.items.map((x) => x.id));
+    for (const it of incoming) {
+      if (it.id && !seen.has(it.id)) {
+        seen.add(it.id);
+        bucket.items.push(it);
+      }
+    }
+    if (src === "xhs") bucket.cursor = r.cursor || "";
+    else bucket.offset = Number(r.offset || bucket.items.length);
+    bucket.hasMore = Boolean(r.has_more);
+    showDiscoverFollowHint(
+      bucket.items.length ? "" : `当前${src === "xhs" ? "小红书" : "抖音"}账号暂无关注博主`,
+      false,
+    );
+    renderDiscoverFollowing();
+    $("discoverFollowMore").hidden = !bucket.hasMore;
+  } catch (e) {
+    showDiscoverFollowHint("加载失败：" + e.message, true);
+  } finally {
+    bucket.loading = false;
+    $("discoverFollowRefresh").disabled = false;
+  }
+}
+
+document.querySelectorAll("#discoverFollowSourceTabs .tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const src = btn.dataset.fsrc;
+    state.discover.followSource = src;
+    document.querySelectorAll("#discoverFollowSourceTabs .tab").forEach((b) => {
+      b.classList.toggle("is-on", b === btn);
+    });
+    const bucket = state.discover.follow[src];
+    renderDiscoverFollowing();
+    $("discoverFollowMore").hidden = !bucket.hasMore;
+    showDiscoverFollowHint("", false);
+    if (!bucket.loaded && !bucket.loading) {
+      loadDiscoverFollowing(true);
+    } else if (!bucket.items.length) {
+      showDiscoverFollowHint(`当前${src === "xhs" ? "小红书" : "抖音"}账号暂无关注博主`, false);
+    }
+  });
+});
+
+$("discoverFollowRefresh").addEventListener("click", () => loadDiscoverFollowing(true));
+$("discoverFollowMore").addEventListener("click", () => loadDiscoverFollowing(false));
+$("discoverFollowSearch").addEventListener("input", () => {
+  state.discover.followSearch = $("discoverFollowSearch").value;
+  renderDiscoverFollowing();
+});
+
+$("discoverFollowGrid").addEventListener("click", (e) => {
+  const uBtn = e.target.closest("[data-dfollow-user]");
+  if (uBtn) {
+    const bucket = state.discover.follow[state.discover.followSource];
+    const it = bucket.items[Number(uBtn.dataset.dfollowUser)];
+    if (it && it.id) {
+      openDiscoverUser(it.platform, it.id, it.nickname, it.avatar, it.user_url);
+    }
+    return;
+  }
+  const pBtn = e.target.closest("[data-dfollow-parse]");
+  if (pBtn) {
+    const bucket = state.discover.follow[state.discover.followSource];
+    const it = bucket.items[Number(pBtn.dataset.dfollowParse)];
+    if (it && it.user_url) {
+      jumpToParse(it.user_url, "user");
+    }
+  }
 });
 
 document.querySelectorAll("#discoverXhsCats .tab").forEach((btn) => {
@@ -4423,6 +4579,7 @@ function openDiscoverUser(platform, id, nickname, avatar, userUrl) {
   );
   $("discoverXhsPane").hidden = true;
   $("discoverDyPane").hidden = true;
+  $("discoverFollowingPane").hidden = true;
   $("discoverUserPane").hidden = false;
   $("discoverUserName").textContent = discoverBrowse.nickname;
   $("discoverUserMeta").textContent = "";
@@ -4439,6 +4596,7 @@ $("discoverUserBack").addEventListener("click", () => {
   $("discoverUserPane").hidden = true;
   $("discoverXhsPane").hidden = state.discover.platform !== "xhs";
   $("discoverDyPane").hidden = state.discover.platform !== "douyin";
+  $("discoverFollowingPane").hidden = state.discover.platform !== "following";
 });
 
 $("discoverUserMore").addEventListener("click", () => loadDiscoverUserPage(false));

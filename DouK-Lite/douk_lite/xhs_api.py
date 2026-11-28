@@ -18,7 +18,7 @@ XHS_WEB = "https://www.xiaohongshu.com"
 XHS_API = "https://edith.xiaohongshu.com"
 
 URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
-XHS_HOST_RE = re.compile(r"(?:xiaohongshu\.com|rednote\.com|xhslink\.com)", re.I)
+XHS_HOST_RE = re.compile(r"(?:xiaohongshu\.com|rednote\.com|xhslink\.(?:com|cn))", re.I)
 XHS_PROFILE_NOTE_RE = re.compile(
     r"(?:xiaohongshu|rednote)\.com/user/profile/([A-Za-z0-9]+)/([A-Za-z0-9]+)"
 )
@@ -129,6 +129,15 @@ def parse_xhs_target(text, _depth=0):
 
     parsed = urllib.parse.urlparse(url)
     qs = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query).items() if v}
+    netloc = parsed.netloc.lower()
+
+    if _depth < 3 and "redirectPath" in qs and ("xiaohongshu.com" in netloc or "rednote.com" in netloc):
+        redirect_url = qs["redirectPath"].strip()
+        if redirect_url.startswith("/"):
+            redirect_url = f"{XHS_WEB}{redirect_url}"
+        if redirect_url and redirect_url != url:
+            return parse_xhs_target(redirect_url, _depth + 1)
+
     xsec_token = qs.get("xsec_token", "")
     xsec_source = qs.get("xsec_source", "")
 
@@ -166,7 +175,7 @@ def parse_xhs_target(text, _depth=0):
             "url": url,
         }
 
-    if _depth < 3 and "xhslink.com" in parsed.netloc.lower():
+    if _depth < 3 and ("xhslink.com" in netloc or "xhslink.cn" in netloc):
         real = _resolve_short(url)
         if real and real != url:
             return parse_xhs_target(real, _depth + 1)
@@ -849,4 +858,79 @@ def fetch_user_notes_page(user_id, cursor=""):
         "avatar": avatar,
         "user_id": str(user_id or "").strip(),
         "user_url": f"{XHS_WEB}/user/profile/{str(user_id or '').strip()}",
+    }
+
+
+_XHS_ME_CACHE = {}
+
+
+def fetch_my_followings(cursor="", num=20):
+    """获取当前登录小红书账号关注的博主列表。"""
+    cfg = config.load_config()
+    raw_cookie = (cfg.get("xhs_cookie") or "").strip()
+    _, _, has_session = _ensure_cookies(raw_cookie)
+    if not has_session:
+        return {
+            "ok": False,
+            "message": "请先在右上角「设置」中填入小红书 Cookie（需含 web_session）",
+            "items": [],
+        }
+
+    me_info = _XHS_ME_CACHE.get(raw_cookie)
+    if not me_info or not cursor:
+        try:
+            me_resp = _signed_request("GET", "/api/sns/web/v2/user/me", raw_cookie=raw_cookie)
+        except Exception as exc:
+            return {"ok": False, "message": f"获取当前小红书账号信息失败：{exc}", "items": []}
+        if not me_resp.get("success"):
+            return {"ok": False, "message": _api_error_message(me_resp), "items": []}
+        me_data = me_resp.get("data") or {}
+        uid = str(me_data.get("user_id") or "").strip()
+        if not uid:
+            return {"ok": False, "message": "未能识别当前小红书账号，请检查 Cookie 是否有效", "items": []}
+        me_info = {"user_id": uid, "nickname": str(me_data.get("nickname") or "").strip()}
+        _XHS_ME_CACHE[raw_cookie] = me_info
+
+    params = {
+        "user_id": me_info["user_id"],
+        "cursor": str(cursor or ""),
+        "num": str(int(num or 20)),
+    }
+    try:
+        resp = _signed_request("GET", "/api/sns/web/v1/user/followings", params=params, raw_cookie=raw_cookie)
+    except Exception as exc:
+        return {"ok": False, "message": f"获取关注博主失败：{exc}", "items": []}
+
+    if not resp.get("success"):
+        return {"ok": False, "message": _api_error_message(resp), "items": []}
+
+    data = resp.get("data") or {}
+    items = []
+    for u in data.get("users") or []:
+        if not isinstance(u, dict):
+            continue
+        uid_item = str(u.get("user_id") or "").strip()
+        if not uid_item:
+            continue
+        token = str(u.get("xsec_token") or "").strip()
+        nickname = str(u.get("nickname") or u.get("nick_name") or "").strip() or "小红书用户"
+        avatar = _format_cdn_url(u.get("images") or u.get("avatar") or "")
+        user_url = f"{XHS_WEB}/user/profile/{uid_item}" + (f"?xsec_token={urllib.parse.quote(token)}" if token else "")
+        items.append({
+            "platform": "xhs",
+            "id": uid_item,
+            "nickname": nickname,
+            "avatar": avatar,
+            "desc": str(u.get("desc") or "").strip(),
+            "fans": int(u.get("fans") or 0),
+            "xsec_token": token,
+            "user_url": user_url,
+        })
+
+    return {
+        "ok": True,
+        "items": items,
+        "cursor": str(data.get("cursor") or ""),
+        "has_more": bool(data.get("has_more")),
+        "self_nickname": me_info.get("nickname", ""),
     }

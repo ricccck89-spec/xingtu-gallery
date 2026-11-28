@@ -14,7 +14,7 @@ import urllib.request
 from datetime import datetime, timedelta
 
 from f2.apps.douyin.crawler import DouyinCrawler
-from f2.apps.douyin.model import PostDetail, UserLike, UserPost
+from f2.apps.douyin.model import PostDetail, QueryUser, UserFollowing, UserLike, UserPost
 from f2.apps.douyin.utils import ClientConfManager
 from f2.exceptions import (
     APIConnectionError,
@@ -776,4 +776,72 @@ def fetch_douyin_beauty_feed(category="beauty", offset=0, keyword=""):
         "has_more": False,
         "query": (keyword or "").strip(),
         "message": "已切换至内置 f2 引擎，抖音关键词推荐暂不可用（可切到小红书发现页，或用右上角「+ 指定链接下载」贴入抖音链接）",
+    }
+
+
+_DY_SELF_UID_CACHE = {}
+
+
+def fetch_douyin_followings(offset=0, count=20):
+    """获取当前登录抖音账号关注的博主列表。"""
+    cookie = config.cookie_header()
+    if not cookie:
+        return {
+            "ok": False,
+            "message": "请先在右上角「设置」中配置抖音 Cookie 后再查看关注博主",
+            "items": [],
+        }
+
+    async def _go():
+        async with DouyinCrawler(_f2_kwargs()) as crawler:
+            uid = _DY_SELF_UID_CACHE.get(cookie)
+            if not uid or int(offset or 0) == 0:
+                q = await crawler.fetch_query_user(QueryUser())
+                uid = str((q or {}).get("user_uid") or "").strip()
+                if uid:
+                    _DY_SELF_UID_CACHE[cookie] = uid
+            if not uid:
+                return {"ok": False, "message": "未能识别当前抖音账号，请检查抖音 Cookie 是否有效", "items": []}
+            resp = await crawler.fetch_user_following(
+                UserFollowing(user_id=uid, offset=int(offset or 0), count=int(count or 20))
+            )
+            return {"ok": True, "resp": resp or {}}
+
+    try:
+        res = _run_async(_go())
+    except Exception as exc:
+        err = _translate_f2_error(exc)
+        return {"ok": False, "message": f"获取抖音关注博主失败：{err}", "items": []}
+
+    if not res.get("ok"):
+        return res
+
+    data = res.get("resp") or {}
+    items = []
+    for u in data.get("followings") or []:
+        if not isinstance(u, dict):
+            continue
+        sec = str(u.get("sec_uid") or "").strip()
+        if not sec:
+            continue
+        av_list = (u.get("avatar_thumb") or u.get("avatar_medium") or {}).get("url_list") or []
+        avatar = str(av_list[0]) if av_list else ""
+        items.append({
+            "platform": "douyin",
+            "id": sec,
+            "uid": str(u.get("uid") or "").strip(),
+            "nickname": str(u.get("nickname") or "").strip() or "抖音用户",
+            "avatar": avatar,
+            "desc": str(u.get("signature") or "").strip(),
+            "fans": int(u.get("follower_count") or 0),
+            "aweme_count": int(u.get("aweme_count") or 0),
+            "user_url": f"https://www.douyin.com/user/{sec}",
+        })
+
+    return {
+        "ok": True,
+        "items": items,
+        "offset": int(data.get("offset") or (int(offset or 0) + len(items))),
+        "has_more": bool(data.get("has_more")),
+        "total": int(data.get("total") or len(items)),
     }

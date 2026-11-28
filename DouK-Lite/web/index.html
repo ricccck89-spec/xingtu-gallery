@@ -245,6 +245,7 @@
           <div class="segmented" id="discoverPlatformTabs" role="tablist" aria-label="平台">
             <button class="seg-btn is-on" data-dplat="xhs" role="tab" aria-selected="true" type="button">小红书主页推荐</button>
             <button class="seg-btn" data-dplat="douyin" role="tab" aria-selected="false" type="button">抖音美女推荐</button>
+            <button class="seg-btn" data-dplat="following" role="tab" aria-selected="false" type="button">我的关注</button>
           </div>
           <button class="ghost" id="toggleLinkParse" type="button">+ 指定链接下载</button>
         </div>
@@ -390,6 +391,23 @@
         <p class="hint" id="discoverDyHint" hidden></p>
         <div class="discover-grid" id="discoverDyGrid"></div>
         <button class="ghost lib-more" id="discoverDyMore" type="button" hidden>加载更多</button>
+      </div>
+
+      <div id="discoverFollowingPane" hidden>
+        <div class="discover-bar">
+          <div class="tabs discover-cats" id="discoverFollowSourceTabs">
+            <button class="tab is-on" data-fsrc="xhs" type="button">小红书关注</button>
+            <button class="tab" data-fsrc="douyin" type="button">抖音关注</button>
+          </div>
+          <div class="discover-tools">
+            <input id="discoverFollowSearch" class="discover-block-input" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="筛选已加载博主昵称/简介">
+            <button class="ghost" id="discoverFollowRefresh" type="button">刷新列表</button>
+          </div>
+        </div>
+        <p class="hint" id="discoverFollowHint" hidden></p>
+        <div class="discover-follow-grid" id="discoverFollowGrid"></div>
+        <button class="ghost lib-more" id="discoverFollowMore" type="button" hidden>加载更多</button>
       </div>
     </section>
 

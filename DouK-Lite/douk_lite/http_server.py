@@ -547,6 +547,17 @@ class Handler(BaseHTTPRequestHandler):
             sec = (query.get("sec_uid") or [""])[0]
             return self._json(_mark_discover_exists(douk_api.fetch_douyin_user_preview(sec), sec))
 
+        if path == "/api/discover/xhs/following":
+            cursor = (query.get("cursor") or [""])[0]
+            return self._json(xhs_api.fetch_my_followings(cursor=cursor))
+
+        if path == "/api/discover/douyin/following":
+            try:
+                offset = int((query.get("offset") or ["0"])[0])
+            except ValueError:
+                offset = 0
+            return self._json(douk_api.fetch_douyin_followings(offset=offset))
+
         if path == "/api/discover/douyin/feed":
             cat = (query.get("category") or ["beauty"])[0]
             kw = (query.get("keyword") or [""])[0]
