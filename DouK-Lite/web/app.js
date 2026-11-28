@@ -5108,8 +5108,12 @@ const discoverBrowse = {
   avatar: "",
   userUrl: "",
   cursor: "",
+  page: 1,
+  hasMore: false,
   items: [],
   loading: false,
+  loadingAll: false,
+  stopAll: false,
 };
 
 const discoverModal = {
@@ -5153,11 +5157,12 @@ function renderDiscoverUserGrid() {
 }
 
 async function loadDiscoverUserPage(reset) {
-  if (discoverBrowse.loading) return;
+  if (discoverBrowse.loading) return false;
   discoverBrowse.loading = true;
   if (reset) {
     discoverBrowse.cursor = "";
     discoverBrowse.page = 1;
+    discoverBrowse.hasMore = false;
     discoverBrowse.items = [];
     renderDiscoverUserGrid();
   }
@@ -5165,6 +5170,7 @@ async function loadDiscoverUserPage(reset) {
   $("discoverUserHint").className = "hint";
   $("discoverUserHint").textContent = "正在加载博主主页作品…";
   $("discoverUserMore").hidden = true;
+  if ($("discoverUserLoadAll") && !discoverBrowse.loadingAll) $("discoverUserLoadAll").hidden = true;
   try {
     let r;
     if (discoverBrowse.platform === "xhs") {
@@ -5178,12 +5184,17 @@ async function loadDiscoverUserPage(reset) {
       });
       r = await api(`/api/discover/weibo/user?${qs.toString()}`);
     } else {
-      r = await api(`/api/discover/douyin/user?sec_uid=${encodeURIComponent(discoverBrowse.id)}`);
+      const qs = new URLSearchParams({
+        sec_uid: discoverBrowse.id,
+        cursor: discoverBrowse.cursor || "0",
+      });
+      r = await api(`/api/discover/douyin/user?${qs.toString()}`);
     }
     if (!r.ok) {
       $("discoverUserHint").className = "hint is-error";
       $("discoverUserHint").textContent = r.message || "加载博主主页失败";
-      return;
+      discoverBrowse.hasMore = false;
+      return false;
     }
     if (r.nickname) {
       discoverBrowse.nickname = r.nickname;
@@ -5196,35 +5207,76 @@ async function loadDiscoverUserPage(reset) {
     }
     const incoming = r.items || [];
     const seen = new Set(discoverBrowse.items.map((x) => x.id));
+    let added = 0;
     for (const it of incoming) {
       if (it.id && !seen.has(it.id)) {
         seen.add(it.id);
         discoverBrowse.items.push(it);
+        added += 1;
       }
     }
-    discoverBrowse.cursor = r.cursor || "";
+    const nextCursor = r.cursor || "";
+    const cursorMoved = Boolean(nextCursor && nextCursor !== discoverBrowse.cursor);
+    discoverBrowse.cursor = nextCursor;
     if (r.page) discoverBrowse.page = Number(r.page);
+    discoverBrowse.hasMore = Boolean(r.has_more && (added > 0 || cursorMoved));
+
     const existsCount = discoverBrowse.items.filter((x) => x.exists).length;
     const partialCount = discoverBrowse.items.filter((x) => !x.exists && x.download_state === "partial").length;
     const statusParts = [];
     if (existsCount) statusParts.push(`已下载 ${existsCount} 篇`);
     if (partialCount) statusParts.push(`部分下载 ${partialCount} 篇`);
-    $("discoverUserMeta").textContent = `已加载 ${discoverBrowse.items.length} 篇作品${statusParts.length ? `（本地${statusParts.join("，")}）` : ""}（点击封面可直接预览）`;
+    $("discoverUserMeta").textContent = `已加载 ${discoverBrowse.items.length} 篇作品${statusParts.length ? `（本地${statusParts.join("，")}）` : ""}${discoverBrowse.hasMore ? "（还有更多可加载）" : "（已全部加载）"}`;
     $("discoverUserHint").hidden = discoverBrowse.items.length > 0;
     if (!discoverBrowse.items.length) {
       $("discoverUserHint").textContent = r.message || "暂无可显示的作品";
     }
     renderDiscoverUserGrid();
-    $("discoverUserMore").hidden = !((discoverBrowse.platform === "xhs" || discoverBrowse.platform === "weibo") && r.has_more);
+    $("discoverUserMore").hidden = !discoverBrowse.hasMore;
+    if ($("discoverUserLoadAll")) $("discoverUserLoadAll").hidden = !discoverBrowse.hasMore && !discoverBrowse.loadingAll;
+    return true;
   } catch (e) {
     $("discoverUserHint").className = "hint is-error";
     $("discoverUserHint").textContent = "加载失败：" + e.message;
+    discoverBrowse.hasMore = false;
+    return false;
   } finally {
     discoverBrowse.loading = false;
   }
 }
 
+async function loadAllDiscoverUserPages() {
+  if (discoverBrowse.loadingAll) {
+    discoverBrowse.stopAll = true;
+    return;
+  }
+  const btn = $("discoverUserLoadAll");
+  discoverBrowse.loadingAll = true;
+  discoverBrowse.stopAll = false;
+  if (btn) {
+    btn.hidden = false;
+    btn.textContent = "停止加载";
+  }
+  try {
+    for (let step = 0; step < 40; step++) {
+      if (discoverBrowse.stopAll || !discoverBrowse.hasMore || $("discoverUserPane").hidden) break;
+      const ok = await loadDiscoverUserPage(false);
+      if (!ok || !discoverBrowse.hasMore || discoverBrowse.stopAll) break;
+      await sleep(250);
+    }
+  } finally {
+    discoverBrowse.loadingAll = false;
+    discoverBrowse.stopAll = false;
+    if (btn) {
+      btn.textContent = "加载全部";
+      btn.hidden = !discoverBrowse.hasMore;
+    }
+    $("discoverUserMore").hidden = !discoverBrowse.hasMore;
+  }
+}
+
 function openDiscoverUser(platform, id, nickname, avatar, userUrl) {
+  discoverBrowse.stopAll = true;
   discoverBrowse.platform = platform;
   discoverBrowse.id = id;
   discoverBrowse.nickname = nickname || "博主主页";
@@ -5251,6 +5303,7 @@ function openDiscoverUser(platform, id, nickname, avatar, userUrl) {
 }
 
 $("discoverUserBack").addEventListener("click", () => {
+  discoverBrowse.stopAll = true;
   $("discoverUserPane").hidden = true;
   $("discoverXhsPane").hidden = state.discover.platform !== "xhs";
   if ($("discoverWbPane")) $("discoverWbPane").hidden = state.discover.platform !== "weibo";
@@ -5259,6 +5312,7 @@ $("discoverUserBack").addEventListener("click", () => {
 });
 
 $("discoverUserMore").addEventListener("click", () => loadDiscoverUserPage(false));
+$("discoverUserLoadAll")?.addEventListener("click", loadAllDiscoverUserPages);
 $("discoverUserBatch").addEventListener("click", () => {
   if (discoverBrowse.userUrl) jumpToParse(discoverBrowse.userUrl, "user");
 });

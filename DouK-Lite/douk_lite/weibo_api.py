@@ -529,7 +529,7 @@ def run_weibo_account_job(job, target, tab="post", recent_days=0):
         async def _fetch_page():
             async with WeiboCrawler(_weibo_kwargs(cookie, referer=f"{WB_WEB}/u/{uid}")) as crawler:
                 return await crawler.fetch_user_weibo(
-                    UserWeibo(uid=uid, page=page, feature=1, since_id=since_id)
+                    UserWeibo(uid=uid, page=page, feature=0, since_id=since_id)
                 )
 
         try:
@@ -609,7 +609,7 @@ def run_weibo_account_job(job, target, tab="post", recent_days=0):
 
 
 def fetch_weibo_user_preview(uid, page=1, since_id=""):
-    """快速拉取微博博主单页作品供发现页浏览。"""
+    """快速拉取微博博主作品列表供发现页分页浏览（feature=0 完整分页，自动过滤纯文字和转发）。"""
     uid = str(uid or "").strip()
     if not uid:
         return {"ok": False, "message": "缺少微博 UID", "items": []}
@@ -617,72 +617,101 @@ def fetch_weibo_user_preview(uid, page=1, since_id=""):
     cfg = config.load_config()
     high_quality = cfg.get("quality", "high") == "high"
 
+    cur_page = max(1, int(page or 1))
+    cur_since = str(since_id or "").strip()
+
     nickname = ""
     avatar = ""
-    try:
-        uinfo = fetch_weibo_user_info(uid=uid)
-        nickname = uinfo.get("nickname") or ""
-        avatar = uinfo.get("avatar") or ""
-    except Exception:
-        pass
+    if cur_page == 1 and not cur_since:
+        try:
+            uinfo = fetch_weibo_user_info(uid=uid)
+            nickname = uinfo.get("nickname") or ""
+            avatar = uinfo.get("avatar") or ""
+        except Exception:
+            pass
 
-    async def _go():
-        async with WeiboCrawler(_weibo_kwargs(cookie, referer=f"{WB_WEB}/u/{uid}")) as crawler:
-            return await crawler.fetch_user_weibo(
-                UserWeibo(uid=uid, page=int(page or 1), feature=1, since_id=str(since_id or ""))
-            )
-
-    try:
-        resp = douk_api._run_async(_go())
-    except Exception as exc:
-        msg = _translate_weibo_error(exc)
-        if not has_login and ("403" in str(exc) or "登录" in msg):
-            msg = "微博博主主页需要登录态：请先在右上角「设置 → 微博 Cookie」中填入 weibo.com Cookie"
-        return {"ok": False, "message": msg, "items": []}
-
-    if not isinstance(resp, dict) or resp.get("ok") != 1:
-        msg = (resp or {}).get("message") or (resp or {}).get("msg") or "获取微博主页失败"
-        if not has_login:
-            msg = "微博博主主页需要登录态：请先在右上角「设置 → 微博 Cookie」中填入 weibo.com Cookie"
-        return {"ok": False, "message": msg, "items": []}
-
-    data = resp.get("data") or {}
     out = []
+    seen_ids = set()
+    has_more = False
     fb = {"uid": uid, "nickname": nickname}
-    for raw in data.get("list") or []:
-        it = normalize_weibo_item(raw, fallback_user=fb, allow_retweet=False, high_quality=high_quality)
-        if not it:
-            continue
-        if it.get("nickname") and not nickname:
-            nickname = it["nickname"]
-        out.append({
-            "platform": "weibo",
-            "id": it["id"],
-            "mblogid": it.get("mblogid") or "",
-            "type": it["type"],
-            "title": it["desc"],
-            "cover": it["cover"],
-            "liked_count": str(raw.get("attitudes_count") or 0),
-            "user_id": uid,
-            "nickname": it["nickname"] or nickname,
-            "avatar": avatar,
-            "user_url": f"{WB_WEB}/u/{uid}",
-            "note_url": f"{WB_WEB}/{uid}/{it.get('mblogid') or it['id']}",
-            "downloads": it["downloads"],
-            "create_time": it["create_time"],
-            "create_timestamp": it["create_timestamp"],
-            "sec_uid": f"wb_{uid}",
-            "uid": uid,
-            "desc": it["desc"],
-        })
 
-    next_since = str(data.get("since_id") or "").strip()
+    for _hop in range(3):
+        async def _go(p=cur_page, sid=cur_since):
+            async with WeiboCrawler(_weibo_kwargs(cookie, referer=f"{WB_WEB}/u/{uid}")) as crawler:
+                return await crawler.fetch_user_weibo(
+                    UserWeibo(uid=uid, page=p, feature=0, since_id=sid)
+                )
+
+        try:
+            resp = douk_api._run_async(_go())
+        except Exception as exc:
+            if out:
+                break
+            msg = _translate_weibo_error(exc)
+            if not has_login and ("403" in str(exc) or "登录" in msg):
+                msg = "微博博主主页需要登录态：请先在右上角「设置 → 微博 Cookie」中填入 weibo.com Cookie"
+            return {"ok": False, "message": msg, "items": []}
+
+        if not isinstance(resp, dict) or resp.get("ok") != 1:
+            if out:
+                break
+            msg = (resp or {}).get("message") or (resp or {}).get("msg") or "获取微博主页失败"
+            if not has_login:
+                msg = "微博博主主页需要登录态：请先在右上角「设置 → 微博 Cookie」中填入 weibo.com Cookie"
+            return {"ok": False, "message": msg, "items": []}
+
+        data = resp.get("data") or {}
+        raw_list = data.get("list") or []
+        for raw in raw_list:
+            it = normalize_weibo_item(raw, fallback_user=fb, allow_retweet=False, high_quality=high_quality)
+            if not it or it["id"] in seen_ids:
+                continue
+            seen_ids.add(it["id"])
+            if it.get("nickname") and not nickname:
+                nickname = it["nickname"]
+                fb["nickname"] = nickname
+            user = raw.get("user") if isinstance(raw.get("user"), dict) else {}
+            av = avatar or str(user.get("avatar_hd") or user.get("avatar_large") or "").strip()
+            if av and not avatar:
+                avatar = av
+            out.append({
+                "platform": "weibo",
+                "id": it["id"],
+                "mblogid": it.get("mblogid") or "",
+                "type": it["type"],
+                "title": it["desc"],
+                "cover": it["cover"],
+                "liked_count": str(raw.get("attitudes_count") or 0),
+                "user_id": uid,
+                "nickname": it["nickname"] or nickname,
+                "avatar": av,
+                "user_url": f"{WB_WEB}/u/{uid}",
+                "note_url": f"{WB_WEB}/{uid}/{it.get('mblogid') or it['id']}",
+                "downloads": it["downloads"],
+                "create_time": it["create_time"],
+                "create_timestamp": it["create_timestamp"],
+                "sec_uid": f"wb_{uid}",
+                "uid": uid,
+                "desc": it["desc"],
+            })
+
+        next_since = str(data.get("since_id") or "").strip()
+        if not raw_list or not next_since or next_since == cur_since:
+            has_more = False
+            cur_since = ""
+            break
+        cur_since = next_since
+        cur_page += 1
+        has_more = True
+        if len(out) >= 12:
+            break
+
     return {
         "ok": True,
         "items": out,
-        "cursor": next_since,
-        "page": int(page or 1) + 1,
-        "has_more": bool(next_since and next_since != str(since_id or "")),
+        "cursor": cur_since,
+        "page": cur_page,
+        "has_more": has_more,
         "nickname": nickname,
         "avatar": avatar,
         "user_id": uid,

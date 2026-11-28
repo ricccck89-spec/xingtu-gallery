@@ -3132,3 +3132,15 @@ pre.comfy-log {
 .discover-hint-row .hint {
   margin: 0;
 }
+
+.discover-more-row {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.discover-more-row .lib-more {
+  margin-left: 0;
+  margin-right: 0;
+}

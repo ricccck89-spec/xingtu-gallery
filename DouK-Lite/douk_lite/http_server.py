@@ -553,7 +553,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/discover/douyin/user":
             sec = (query.get("sec_uid") or [""])[0]
-            return self._json(_mark_discover_exists(douk_api.fetch_douyin_user_preview(sec), sec))
+            cursor = (query.get("cursor") or ["0"])[0]
+            return self._json(_mark_discover_exists(douk_api.fetch_douyin_user_preview(sec, cursor=cursor), sec))
 
         if path == "/api/discover/xhs/following":
             cursor = (query.get("cursor") or [""])[0]

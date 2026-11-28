@@ -759,20 +759,27 @@ def search_douyin_users(keyword, pages=1):
     }
 
 
-def fetch_douyin_user_preview(sec_uid):
-    """通过 f2 快速拉取抖音博主近期作品列表供发现页浏览（不触发下载）。"""
+def fetch_douyin_user_preview(sec_uid, cursor=0, count=20):
+    """通过 f2 分页拉取抖音博主作品列表供发现页浏览（不触发下载）。"""
     sec = (sec_uid or "").strip()
     if not sec:
         return {"ok": False, "message": "缺少 sec_uid", "items": []}
     try:
-        items, _has_more, _next_cursor = fetch_account_page(sec, tab="post", max_cursor=0, count=20)
+        cur = int(cursor or 0)
+    except (TypeError, ValueError):
+        cur = 0
+    try:
+        items, has_more, next_cursor = fetch_account_page(sec, tab="post", max_cursor=cur, count=int(count or 20))
     except Exception as exc:
         return {"ok": False, "message": f"获取抖音博主作品失败：{exc}", "items": []}
-    items.sort(key=lambda x: x.get("create_timestamp") or 0, reverse=True)
     nickname = next((x["nickname"] for x in items if x["nickname"]), "")
+    next_cur_str = str(next_cursor or "") if next_cursor else ""
+    more = bool(has_more and next_cur_str and next_cur_str != str(cur))
     return {
         "ok": True,
         "items": items,
+        "cursor": next_cur_str,
+        "has_more": more,
         "nickname": nickname,
         "sec_uid": sec,
         "user_url": f"https://www.douyin.com/user/{sec}",
