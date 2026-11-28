@@ -5166,10 +5166,19 @@ async function loadDiscoverUserPage(reset) {
     discoverBrowse.hasMore = false;
     discoverBrowse.items = [];
     renderDiscoverUserGrid();
+    $("discoverUserHint").hidden = false;
+    $("discoverUserHint").className = "hint";
+    $("discoverUserHint").textContent = "正在加载博主主页作品…";
+    if ($("discoverUserLoading")) $("discoverUserLoading").hidden = true;
+  } else {
+    if (discoverBrowse.items.length) $("discoverUserHint").hidden = true;
+    if ($("discoverUserLoading")) {
+      $("discoverUserLoading").hidden = false;
+      $("discoverUserLoadingText").textContent = discoverBrowse.loadingAll
+        ? `正在加载全部作品（当前已加载 ${discoverBrowse.items.length} 篇）…`
+        : "正在加载更多作品…";
+    }
   }
-  $("discoverUserHint").hidden = false;
-  $("discoverUserHint").className = "hint";
-  $("discoverUserHint").textContent = "正在加载博主主页作品…";
   $("discoverUserMore").hidden = true;
   if ($("discoverUserLoadAll") && !discoverBrowse.loadingAll) $("discoverUserLoadAll").hidden = true;
   try {
@@ -5196,6 +5205,7 @@ async function loadDiscoverUserPage(reset) {
       r = await api(`/api/discover/douyin/user?${qs.toString()}`);
     }
     if (!r.ok) {
+      $("discoverUserHint").hidden = false;
       $("discoverUserHint").className = "hint is-error";
       $("discoverUserHint").textContent = r.message || "加载博主主页失败";
       discoverBrowse.hasMore = false;
@@ -5241,12 +5251,16 @@ async function loadDiscoverUserPage(reset) {
     if ($("discoverUserLoadAll")) $("discoverUserLoadAll").hidden = !discoverBrowse.hasMore && !discoverBrowse.loadingAll;
     return true;
   } catch (e) {
+    $("discoverUserHint").hidden = false;
     $("discoverUserHint").className = "hint is-error";
     $("discoverUserHint").textContent = "加载失败：" + e.message;
     discoverBrowse.hasMore = false;
     return false;
   } finally {
     discoverBrowse.loading = false;
+    if ($("discoverUserLoading") && !discoverBrowse.loadingAll) {
+      $("discoverUserLoading").hidden = true;
+    }
   }
 }
 
@@ -5272,6 +5286,7 @@ async function loadAllDiscoverUserPages() {
   } finally {
     discoverBrowse.loadingAll = false;
     discoverBrowse.stopAll = false;
+    if ($("discoverUserLoading")) $("discoverUserLoading").hidden = true;
     if (btn) {
       btn.textContent = "加载全部";
       btn.hidden = !discoverBrowse.hasMore;
@@ -5364,7 +5379,10 @@ function renderPreviewSlide() {
     vid.pause();
     vid.hidden = true;
     img.hidden = false;
-    img.src = proxyImg(cur);
+    const nextSrc = proxyImg(cur);
+    if (img.getAttribute("src") !== nextSrc) {
+      img.src = nextSrc;
+    }
     const multi = slides.length > 1;
     prev.hidden = !multi;
     next.hidden = !multi;
@@ -5375,7 +5393,7 @@ function renderPreviewSlide() {
 
 function isVideoMediaUrl(u) {
   return /\.(mp4|mov)(\?|$)/i.test(u)
-    || /sns-video|douyinvod\.com|weibocdn\.com|livephoto\.us\.sinaimg\.cn|mime_type=video_mp4|\/video\/tos\//i.test(u);
+    || /sns-video|douyinvod\.com|weibocdn\.com|video\.weibo\.com|livephoto=|livephoto\.us\.sinaimg\.cn|mime_type=video_mp4|\/video\/tos\//i.test(u);
 }
 
 async function openDiscoverPreview(rawItem) {
@@ -5430,6 +5448,9 @@ async function openDiscoverPreview(rawItem) {
     } else if (vids.length) {
       discoverModal.isVideo = true;
       discoverModal.slides = [vids[0]];
+    } else if (rawItem.cover) {
+      discoverModal.isVideo = false;
+      discoverModal.slides = [rawItem.cover];
     }
     discoverModal.index = 0;
     $("dpTitle").textContent = fullItem.desc || rawItem.title || "无标题";

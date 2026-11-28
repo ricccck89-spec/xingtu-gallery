@@ -676,7 +676,7 @@ class Handler(BaseHTTPRequestHandler):
                 ctx.check_hostname = False
                 ctx.verify_mode = _ssl.CERT_NONE
                 req = urllib.request.Request(img_url, headers=headers)
-                with urllib.request.urlopen(req, timeout=12, context=ctx) as resp:
+                with urllib.request.urlopen(req, timeout=25, context=ctx) as resp:
                     data = resp.read()
                     ctype = resp.headers.get("Content-Type") or "image/jpeg"
             except Exception:

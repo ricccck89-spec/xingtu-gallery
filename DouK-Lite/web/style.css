@@ -3144,3 +3144,17 @@ pre.comfy-log {
   margin-left: 0;
   margin-right: 0;
 }
+
+.discover-more-loading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.discover-more-loading[hidden] {
+  display: none;
+}
