@@ -84,6 +84,9 @@ def _weibo_kwargs(cookie, referer="https://weibo.com/"):
     headers.setdefault("User-Agent", config.UA)
     headers["Referer"] = referer
     headers["X-Requested-With"] = "XMLHttpRequest"
+    xsrf = xhs_api.parse_cookie_dict(cookie).get("XSRF-TOKEN")
+    if xsrf:
+        headers["X-XSRF-TOKEN"] = xsrf
     return {
         "headers": headers,
         "cookie": cookie or "",
@@ -689,13 +692,17 @@ def fetch_weibo_user_preview(uid, page=1, since_id=""):
 
 
 def _weibo_json_get(url, cookie, referer="https://weibo.com/"):
-    req = urllib.request.Request(url, headers={
+    hdrs = {
         "User-Agent": config.UA,
         "Referer": referer,
         "Accept": "application/json, text/plain, */*",
         "X-Requested-With": "XMLHttpRequest",
         "Cookie": cookie,
-    })
+    }
+    xsrf = xhs_api.parse_cookie_dict(cookie).get("XSRF-TOKEN")
+    if xsrf:
+        hdrs["X-XSRF-TOKEN"] = xsrf
+    req = urllib.request.Request(url, headers=hdrs)
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE

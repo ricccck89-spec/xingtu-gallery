@@ -669,9 +669,10 @@
     </label>
 
     <label class="field">
-      <span>微博 Cookie（抓博主主页全部微博与关注列表需要；单条公开微博不填也可尝试）</span>
+      <span>微博 Cookie（支持自动识别 F12 表格 / JSON / Netscape / SUB=…）</span>
       <textarea id="setWeiboCookie" class="field-textarea field-textarea-code" rows="3" spellcheck="false"
-                placeholder="在浏览器登录 weibo.com 后，F12 复制 Cookie 或用 Cookie-Editor 导出粘贴到这里（需含 SUB）"></textarea>
+                placeholder="在浏览器登录 weibo.com 后，F12 复制 Cookie 表格或用 Cookie-Editor 导出粘贴到这里（需含 SUB）"></textarea>
+      <small id="weiboCookieStatus" class="meta"></small>
     </label>
 
     <div class="settings-foot">

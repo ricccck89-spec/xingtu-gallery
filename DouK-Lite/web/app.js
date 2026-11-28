@@ -808,6 +808,7 @@ async function loadSettings() {
     $("setWorkers").value = r.config?.workers || 3;
     $("setXhsCookie").value = r.config?.xhs_cookie || "";
     if ($("setWeiboCookie")) $("setWeiboCookie").value = r.config?.weibo_cookie || "";
+    updateWeiboCookieStatus();
     previewTpl();
     $("destPath").value = r.config?.root || "";
     $("destPath").title = r.config?.root || "";
@@ -818,6 +819,84 @@ async function loadSettings() {
     $("destPath").placeholder = "读取失败";
   }
 }
+
+function parseCookiePreview(raw) {
+  const text = String(raw || "").trim();
+  const out = {};
+  if (!text) return out;
+  if (text.startsWith("[") || text.startsWith("{")) {
+    try {
+      const obj = JSON.parse(text);
+      if (Array.isArray(obj)) {
+        for (const it of obj) {
+          if (it && it.name && it.value !== undefined) out[String(it.name).trim()] = String(it.value).trim();
+        }
+        if (Object.keys(out).length) return out;
+      } else if (obj && typeof obj === "object") {
+        for (const [k, v] of Object.entries(obj)) {
+          if (k && v !== undefined && v !== null) out[String(k).trim()] = String(v).trim();
+        }
+        if (Object.keys(out).length) return out;
+      }
+    } catch (e) { /* ignore */ }
+  }
+  if (text.includes("\t")) {
+    for (const line of text.split(/\r?\n/)) {
+      const s = line.trim();
+      if (!s || (s.startsWith("#") && !s.startsWith("#HttpOnly_"))) continue;
+      const cols = line.split("\t").map((c) => c.trim());
+      if (cols.length >= 7 && /^(TRUE|FALSE)$/i.test(cols[1]) && /^(TRUE|FALSE)$/i.test(cols[3])) {
+        if (cols[5]) out[cols[5]] = cols[6] || "";
+        continue;
+      }
+      if (cols.length >= 2 && cols[0] && !/^(name|名称|key|cookie)$/i.test(cols[0]) && /^[A-Za-z0-9_.\-]+$/.test(cols[0])) {
+        out[cols[0]] = cols[1];
+      }
+    }
+    if (Object.keys(out).length) return out;
+  }
+  const lines = text.split(/\r?\n/);
+  if (lines.length > 1 && lines.some((ln) => /^\s*[A-Za-z0-9_.\-]+\s{2,}\S+/.test(ln))) {
+    for (const ln of lines) {
+      const m = ln.match(/^\s*([A-Za-z0-9_.\-]+)\s{2,}(\S+)/);
+      if (m && !/^(name|名称|key|cookie)$/i.test(m[1])) out[m[1]] = m[2].trim();
+    }
+    if (Object.keys(out).length) return out;
+  }
+  const cleaned = text.replace(/^\s*cookie\s*:\s*/i, "");
+  for (const part of cleaned.split(/[;\r\n]+/)) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim().replace(/^"|"$/g, "");
+    if (k && /^[A-Za-z0-9_.\-]+$/.test(k)) out[k] = v;
+  }
+  return out;
+}
+
+function updateWeiboCookieStatus() {
+  const el = $("weiboCookieStatus");
+  const inp = $("setWeiboCookie");
+  if (!el || !inp) return;
+  const raw = inp.value.trim();
+  if (!raw) {
+    el.textContent = "未填写（仅可解析公开单条微博和发现频道，无法读微博关注）";
+    return;
+  }
+  const parsed = parseCookiePreview(raw);
+  const cnt = Object.keys(parsed).length;
+  if (!cnt) {
+    el.textContent = "暂未识别出 Cookie 字段，请检查粘贴内容";
+    return;
+  }
+  const hasLogin = Boolean(parsed.SUB);
+  el.textContent = hasLogin
+    ? `已自动识别 ${cnt} 项 Cookie（含登录态 SUB），保存时自动格式化`
+    : `已识别 ${cnt} 项 Cookie，但未检测到 SUB 登录态，仅可解析公开单条/发现频道`;
+}
+
+$("setWeiboCookie")?.addEventListener("input", updateWeiboCookieStatus);
+$("setWeiboCookie")?.addEventListener("paste", () => setTimeout(updateWeiboCookieStatus, 20));
 
 function previewTpl() {
   const tpl = $("setFolderTpl").value || "UID{uid}_{nickname}_发布作品";
@@ -892,13 +971,14 @@ $("saveSettings").addEventListener("click", async (ev) => {
     xhs_cookie: $("setXhsCookie").value.trim(),
     weibo_cookie: $("setWeiboCookie")?.value.trim() || "",
   };
-  await api("/api/settings", payload);
+  const r = await api("/api/settings", payload);
   await api("/api/apply-quality", { high: state.qualityHigh });
   await loadSettings();
   $("settings").close();
   state.gallery.dirty = true;
   if (state.view === "gallery") loadGallery(true);
-  showToast("设置已保存");
+  const wbCnt = r?.weibo_cookie_info?.count || 0;
+  showToast(wbCnt ? `设置已保存（已格式化 ${wbCnt} 项微博 Cookie）` : "设置已保存");
 });
 
 $("tidyBtn").addEventListener("click", async () => {

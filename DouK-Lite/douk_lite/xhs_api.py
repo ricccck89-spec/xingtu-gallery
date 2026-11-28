@@ -35,44 +35,85 @@ _SIGNER = Xhshow()
 _SHORT_LIVED_COOKIES = {"acw_tc", "sec_poison_id", "loadts", "unread"}
 
 
+_COOKIE_HEADER_NAMES = {"name", "名称", "key", "cookie"}
+
+
 def parse_cookie_dict(raw):
-    """把 Cookie 字符串、字典、Cookie-Editor JSON 或 DevTools 表格粘贴文本解析成 {name: value}。"""
+    """把 Cookie 字符串、字典、Cookie-Editor JSON、Netscape cookies.txt 或 DevTools 表格粘贴文本解析成 {name: value}。"""
     if isinstance(raw, dict):
         return {str(k).strip(): str(v).strip() for k, v in raw.items() if k and v is not None}
     text = str(raw or "").strip()
     if not text:
         return {}
     out = {}
-    if text.startswith("["):
+    if text.startswith("[") or text.startswith("{"):
         try:
-            arr = json.loads(text)
-            if isinstance(arr, list):
-                for item in arr:
+            obj = json.loads(text)
+            if isinstance(obj, list):
+                for item in obj:
                     if isinstance(item, dict) and item.get("name") and item.get("value") is not None:
                         k = str(item["name"]).strip()
                         if k not in _SHORT_LIVED_COOKIES:
                             out[k] = str(item["value"]).strip()
                 if out:
                     return out
+            elif isinstance(obj, dict):
+                for k, v in obj.items():
+                    ks = str(k).strip()
+                    if ks and v is not None and ks not in _SHORT_LIVED_COOKIES:
+                        out[ks] = str(v).strip()
+                if out:
+                    return out
         except Exception:
             pass
     if "\t" in text:
         for line in text.splitlines():
+            s = line.strip()
+            if not s or (s.startswith("#") and not s.startswith("#HttpOnly_")):
+                continue
             cols = [c.strip() for c in line.split("\t")]
-            if len(cols) >= 2 and cols[0] and cols[0] not in _SHORT_LIVED_COOKIES:
-                if re.fullmatch(r"[A-Za-z0-9_\-]+", cols[0]):
-                    out[cols[0]] = cols[1]
+            if len(cols) >= 7 and cols[1].upper() in ("TRUE", "FALSE") and cols[3].upper() in ("TRUE", "FALSE"):
+                k, v = cols[5], cols[6]
+                if k and k not in _SHORT_LIVED_COOKIES and re.fullmatch(r"[A-Za-z0-9_\-.]+", k):
+                    out[k] = v
+                continue
+            if len(cols) >= 2 and cols[0]:
+                k = cols[0]
+                if k.lower() in _COOKIE_HEADER_NAMES or k in _SHORT_LIVED_COOKIES:
+                    continue
+                if re.fullmatch(r"[A-Za-z0-9_\-.]+", k):
+                    out[k] = cols[1]
         if out:
             return out
-    for part in text.split(";"):
+    lines = text.splitlines()
+    if len(lines) > 1 and any(re.match(r"^\s*[A-Za-z0-9_\-.]+\s{2,}\S+", ln) for ln in lines):
+        for line in lines:
+            m = re.match(r"^\s*([A-Za-z0-9_\-.]+)\s{2,}(\S+)", line)
+            if m:
+                k, v = m.group(1), m.group(2).strip()
+                if k.lower() not in _COOKIE_HEADER_NAMES and k not in _SHORT_LIVED_COOKIES:
+                    out[k] = v
+        if out:
+            return out
+    cleaned = re.sub(r"^\s*cookie\s*:\s*", "", text, flags=re.I)
+    for part in re.split(r"[;\r\n]+", cleaned):
         part = part.strip()
         if "=" not in part:
             continue
         k, v = part.split("=", 1)
         k = k.strip()
-        if k:
-            out[k] = v.strip()
+        v = v.strip().strip('"')
+        if k and re.fullmatch(r"[A-Za-z0-9_\-.]+", k):
+            out[k] = v
     return out
+
+
+def format_cookie_header(raw):
+    """把任意支持格式的 Cookie 文本归一化为标准 'k=v; ...' 字符串并返回 (header, dict)。"""
+    d = parse_cookie_dict(raw)
+    if not d:
+        return "", {}
+    return "; ".join(f"{k}={v}" for k, v in d.items()), d
 
 
 def _ensure_cookies(raw_cookie):

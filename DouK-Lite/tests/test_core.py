@@ -408,6 +408,26 @@ def main():
     assert wb_fr["ok"] is False and wb_fr.get("need_cookie") is True
     config.CONFIG_FILE = old_cfg_file3
 
+    # 15. 多格式 Cookie 自动识别与格式化
+    wb_tsv = (
+        "Name\tValue\tDomain\tPath\tExpires\n"
+        "_s_tentry\tweibo.com\t.weibo.com\t/\t会话\n"
+        "SUB\tdummy_sub_val\t.weibo.com\t/\t2027-01-01\n"
+        "XSRF-TOKEN\tdummy_xsrf\tweibo.com\t/\t会话\n"
+    )
+    hdr_tsv, dict_tsv = xhs_api.format_cookie_header(wb_tsv)
+    assert dict_tsv == {"_s_tentry": "weibo.com", "SUB": "dummy_sub_val", "XSRF-TOKEN": "dummy_xsrf"}
+    assert "SUB=dummy_sub_val" in hdr_tsv and "XSRF-TOKEN=dummy_xsrf" in hdr_tsv
+
+    netscape_txt = (
+        "# Netscape HTTP Cookie File\n"
+        ".weibo.com\tTRUE\t/\tTRUE\t1800000000\tSUB\tdummy_ns_sub\n"
+        "weibo.com\tFALSE\t/\tFALSE\t1800000000\tXSRF-TOKEN\tdummy_ns_xsrf\n"
+    )
+    assert xhs_api.parse_cookie_dict(netscape_txt) == {"SUB": "dummy_ns_sub", "XSRF-TOKEN": "dummy_ns_xsrf"}
+    assert xhs_api.parse_cookie_dict("Cookie: SUB=abc; XSRF-TOKEN=xyz") == {"SUB": "abc", "XSRF-TOKEN": "xyz"}
+    assert xhs_api.parse_cookie_dict('{"SUB": "j_sub", "SUBP": "j_subp"}') == {"SUB": "j_sub", "SUBP": "j_subp"}
+
     print("ALL CORE TESTS PASS")
 
 

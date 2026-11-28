@@ -871,10 +871,25 @@ class Handler(BaseHTTPRequestHandler):
                 for key in ("live_folder", "video_folder", "quality", "workers",
                             "folder_template", "best_image", "xhs_cookie", "weibo_cookie", "dedup_check"):
                     if key in body:
-                        cfg[key] = bool(body[key]) if key == "dedup_check" else body[key]
+                        if key == "dedup_check":
+                            cfg[key] = bool(body[key])
+                        elif key in ("weibo_cookie", "xhs_cookie"):
+                            raw_ck = str(body[key] or "").strip()
+                            if raw_ck:
+                                norm_ck, _ = xhs_api.format_cookie_header(raw_ck)
+                                cfg[key] = norm_ck or raw_ck
+                            else:
+                                cfg[key] = ""
+                        else:
+                            cfg[key] = body[key]
                 config.save_config(cfg)
                 state.invalidate_library()
-                return self._json({"ok": True, "config": cfg})
+                wb_dict = xhs_api.parse_cookie_dict(cfg.get("weibo_cookie") or "")
+                return self._json({
+                    "ok": True,
+                    "config": cfg,
+                    "weibo_cookie_info": {"count": len(wb_dict), "has_login": bool(wb_dict.get("SUB"))},
+                })
 
             if path == "/api/post/delete":
                 paths = body.get("paths") or body.get("files") or []
