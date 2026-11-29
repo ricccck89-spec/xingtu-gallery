@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """作品元信息存储（.douk_meta.json）与跨平台内容查重引擎。"""
 
+import hashlib
 import json
 import re
 import threading
@@ -65,13 +66,32 @@ def _image_dims_pil(path):
         return 0, 0
 
 
+def sha256_file(path):
+    """计算文件 SHA-256 十六进制摘要；失败返回空串。"""
+    p = Path(path)
+    if not p.is_file():
+        return ""
+    h = hashlib.sha256()
+    try:
+        with p.open("rb") as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return ""
+
+
 def image_info(path):
-    """采集本地媒体文件信息（名称、体积、分辨率、图片 dHash）。"""
+    """采集本地媒体文件信息（名称、体积、SHA-256、分辨率、图片 dHash）。"""
     p = Path(path)
     try:
         size = int(p.stat().st_size)
     except OSError:
         size = 0
+    sha256 = sha256_file(p)
     ext = p.suffix.lower()
     if ext in config.IMAGE_EXT:
         w, h = _image_dims_pil(p)
@@ -81,6 +101,7 @@ def image_info(path):
     return {
         "name": p.name,
         "size": size,
+        "sha256": sha256,
         "w": w,
         "h": h,
         "dhash": dhash,
@@ -144,16 +165,61 @@ def save_folder_meta(folder, data):
             _meta_cache.pop(str(p), None)
 
 
-def _infer_platform(item):
-    plat = str((item or {}).get("platform") or "").strip().lower()
-    if plat in ("douyin", "xhs", "weibo"):
-        return plat
-    sec = str((item or {}).get("sec_uid") or "").strip()
+def _norm_platform_name(plat):
+    p = str(plat or "").strip().lower()
+    if p in ("douyin", "xhs", "weibo", "instagram", "x"):
+        return p
+    if p in ("ins", "ig"):
+        return "instagram"
+    if p == "twitter":
+        return "x"
+    return ""
+
+
+def _infer_platform_from_sec(sec_uid):
+    sec = str(sec_uid or "").strip()
     if sec.startswith("xhs_"):
         return "xhs"
     if sec.startswith("wb_"):
         return "weibo"
+    if sec.startswith("ig_"):
+        return "instagram"
+    if sec.startswith("x_"):
+        return "x"
     return "douyin" if sec else ""
+
+
+def _infer_platform(item):
+    plat = _norm_platform_name((item or {}).get("platform"))
+    if plat:
+        return plat
+    return _infer_platform_from_sec((item or {}).get("sec_uid"))
+
+
+def infer_meta_platform(p_meta, fallback=""):
+    """从 .douk_meta.json 条目推断真实平台（优先按 sec_uid 前缀纠正历史误判）。"""
+    if isinstance(p_meta, dict):
+        sec = str(p_meta.get("sec_uid") or "").strip()
+        if sec.startswith(("xhs_", "wb_", "ig_", "x_")):
+            return _infer_platform_from_sec(sec)
+        plat = _norm_platform_name(p_meta.get("platform"))
+        if plat:
+            return plat
+    return _norm_platform_name(fallback) or str(fallback or "").strip().lower()
+
+
+def infer_meta_platforms(p_meta, primary=""):
+    """汇总作品关联的全部平台标签（去重保序）。"""
+    out = []
+    prim = _norm_platform_name(primary)
+    if prim:
+        out.append(prim)
+    if isinstance(p_meta, dict):
+        for raw in p_meta.get("platforms") or []:
+            np = _norm_platform_name(raw)
+            if np and np not in out:
+                out.append(np)
+    return out
 
 
 def _parse_ts(val, time_str=""):
@@ -229,11 +295,15 @@ def record_post_meta(folder, post_key, item, saved_files):
         return
     meta = load_folder_meta(folder)
     posts = meta.setdefault("posts", {})
+    prev = get_post_meta_entry(meta, post_key) or {}
+    plat = _infer_platform(item)
+    plats = infer_meta_platforms({"platforms": (item or {}).get("_extra_platforms") or prev.get("platforms") or []}, plat)
     files_info = [image_info(f) for f in saved_files]
     img_cnt = sum(1 for f in files_info if Path(f["name"]).suffix.lower() in config.IMAGE_EXT)
     vid_cnt = sum(1 for f in files_info if Path(f["name"]).suffix.lower() in config.VIDEO_EXT)
     posts[post_key] = {
-        "platform": _infer_platform(item),
+        "platform": plat,
+        "platforms": plats,
         "item_id": str(item.get("id") or ""),
         "sec_uid": str(item.get("sec_uid") or ""),
         "uid": str(item.get("uid") or ""),
@@ -294,6 +364,7 @@ def ensure_post_fingerprints(folder, post, meta=None, save=True):
         if (
             cached
             and int(cached.get("size") or -1) == size
+            and cached.get("sha256")
             and (not is_img or (cached.get("dhash") and cached.get("w")))
         ):
             out_files.append(cached)
@@ -353,107 +424,37 @@ def _dedup_folders(folders):
     return out
 
 
+def _is_same_exact_file(f1, f2):
+    s1 = str((f1 or {}).get("sha256") or "")
+    s2 = str((f2 or {}).get("sha256") or "")
+    return bool(s1 and s2 and s1 == s2)
+
+
+def _is_same_image_visual(f1, f2):
+    """严格判定两张图片是否完全相同或仅分辨率不同（画面完全一致）。"""
+    if _is_same_exact_file(f1, f2):
+        return True
+    h1 = (f1 or {}).get("dhash") or ""
+    h2 = (f2 or {}).get("dhash") or ""
+    if not h1 or not h2:
+        return False
+    if hamming_distance(h1, h2) > 2:
+        return False
+    w1, ht1 = int((f1 or {}).get("w") or 0), int((f1 or {}).get("h") or 0)
+    w2, ht2 = int((f2 or {}).get("w") or 0), int((f2 or {}).get("h") or 0)
+    if w1 > 0 and ht1 > 0 and w2 > 0 and ht2 > 0:
+        if abs((w1 / ht1) - (w2 / ht2)) > 0.03:
+            return False
+    return True
+
+
 def check_item_duplicate(root, item, folders, cfg=None):
-    """下载前多信号查重（发布时间、媒体数量、文案相似度），返回匹配告警或 None。"""
-    if not item or not folders:
-        return None
-    cfg = cfg or config.load_config()
-    if cfg.get("dedup_check", True) is False:
-        return None
-
-    from douk_lite import gallery
-
-    in_ts = _parse_ts(item.get("create_timestamp"), item.get("create_time"))
-    in_date = str(item.get("create_time") or "")[:10]
-    if not in_date and in_ts > 0:
-        in_date = datetime.fromtimestamp(in_ts).strftime("%Y-%m-%d")
-    if not in_ts and not in_date:
-        return None
-
-    in_plat = _infer_platform(item)
-    in_id = str(item.get("id") or "")
-    in_type = str(item.get("type") or "")
-    in_img, _in_vid, in_total = _item_counts(item)
-    in_desc = str(item.get("desc") or "")
-
-    best = None
-    for folder in _dedup_folders(folders):
-        info = gallery.creator_dir_info(root, folder_name=folder.name)
-        if not info or not info.get("posts"):
-            continue
-        meta = load_folder_meta(folder)
-        for p in info["posts"]:
-            if not _types_compatible(in_type, p.get("type")):
-                continue
-            p_meta = get_post_meta_entry(meta, p["key"]) or {}
-            p_plat = p_meta.get("platform") or ""
-            p_id = str(p_meta.get("item_id") or "")
-            if in_plat and p_plat == in_plat and in_id and p_id == in_id:
-                continue
-
-            p_ts = _parse_ts(p_meta.get("create_timestamp"), p.get("time"))
-            days = _days_between(in_ts, in_date, p_ts, p.get("date"))
-            if days > 3.0:
-                continue
-
-            p_files = p.get("files") or []
-            p_img = sum(1 for f in p_files if f.get("kind") == "image")
-            p_total = len(p_files)
-            title_sim = _text_similarity(in_desc, p.get("title") or "")
-
-            score = 0
-            reasons = []
-            if days <= 1.0:
-                score += 40
-                reasons.append("同日发布" if (in_date and in_date == p.get("date")) else "发布间隔≤24h")
-            else:
-                score += 20
-                reasons.append(f"发布日期相差 {int(round(days))} 天")
-
-            if in_img > 0 and p_img > 0 and in_img == p_img:
-                if in_img >= 2:
-                    score += 35
-                    reasons.append(f"同为 {in_img} 张图")
-                else:
-                    score += 20
-                    reasons.append("同为单图")
-            elif in_total > 0 and in_total == p_total:
-                score += 25
-                reasons.append(f"同为 {in_total} 个文件")
-            elif in_img >= 4 and p_img >= 4 and abs(in_img - p_img) == 1:
-                score += 15
-                reasons.append(f"图片数量相近（{in_img}/{p_img} 张）")
-
-            if title_sim >= 0.45:
-                score += 30
-                reasons.append("文案高度相似")
-            elif title_sim >= 0.25:
-                score += 15
-                reasons.append("文案部分相似")
-
-            if p_plat and in_plat and p_plat != in_plat and score >= 55:
-                reasons.append(f"跨平台已存（{p_plat}）")
-
-            if score >= 55 and (best is None or score > best["score"]):
-                best = {
-                    "level": "high" if score >= 70 else "suspected",
-                    "score": score,
-                    "reason": " · ".join(reasons),
-                    "matched": {
-                        "key": p["key"],
-                        "platform": p_plat,
-                        "date": p.get("date") or "",
-                        "count": p_total,
-                        "bytes": p.get("bytes") or 0,
-                        "title": p.get("title") or "",
-                        "folder": folder.name,
-                    },
-                }
-    return best
+    """下载前仅依赖元信息不做启发式猜测，实际文件下载后由 check_downloaded_file_duplicate 严格比对。"""
+    return None
 
 
 def check_downloaded_file_duplicate(sample_file, item, folders, live_folder="实况", video_folder="视频"):
-    """下载首个文件后做像素/dHash/体积深查，判定是否内容重复及是否保留旧版本。"""
+    """下载首个文件后严格比对：完全相同的文件（SHA-256）或同画面不同分辨率图片。"""
     sample = Path(sample_file)
     if not sample.is_file() or not folders:
         return None
@@ -462,12 +463,10 @@ def check_downloaded_file_duplicate(sample_file, item, folders, live_folder="实
 
     new_info = image_info(sample)
     new_dhash = new_info["dhash"]
+    new_sha = new_info["sha256"]
     new_area = new_info["w"] * new_info["h"]
     new_size = new_info["size"]
 
-    in_ts = _parse_ts(item.get("create_timestamp"), item.get("create_time"))
-    in_date = str(item.get("create_time") or "")[:10]
-    in_img, _in_vid, in_total = _item_counts(item)
     in_type = str(item.get("type") or "")
     in_plat = _infer_platform(item)
     in_id = str(item.get("id") or "")
@@ -483,118 +482,103 @@ def check_downloaded_file_duplicate(sample_file, item, folders, live_folder="实
             if not _types_compatible(in_type, p.get("type")):
                 continue
             p_meta = get_post_meta_entry(meta, p["key"]) or {}
-            if in_plat and p_meta.get("platform") == in_plat and in_id and str(p_meta.get("item_id") or "") == in_id:
+            p_plat = infer_meta_platform(p_meta, p.get("platform") or "")
+            if in_plat and p_plat == in_plat and in_id and str(p_meta.get("item_id") or "") == in_id:
                 continue
 
-            p_ts = _parse_ts(p_meta.get("create_timestamp"), p.get("time"))
-            days = _days_between(in_ts, in_date, p_ts, p.get("date"))
-            p_files = p.get("files") or []
-            p_img = sum(1 for f in p_files if f.get("kind") == "image")
+            before = json.dumps(get_post_meta_entry(meta, p["key"]) or {}, sort_keys=True)
+            f_infos = ensure_post_fingerprints(folder, p, meta=meta, save=False)
+            after = json.dumps(get_post_meta_entry(meta, p["key"]) or {}, sort_keys=True)
+            if before != after:
+                meta_dirty = True
 
-            if new_dhash:
-                # 只对日期相近（<=10天）或图片数量一致的候选作品计算 dHash，兼顾精度与速度
-                if days > 10.0 and not (in_img > 0 and p_img == in_img):
+            for lf in f_infos:
+                matched = False
+                exact = _is_same_exact_file(new_info, lf)
+                if exact:
+                    matched = True
+                elif new_dhash and _is_same_image_visual(new_info, lf):
+                    matched = True
+                if not matched:
                     continue
-                before = json.dumps(get_post_meta_entry(meta, p["key"]) or {}, sort_keys=True)
-                f_infos = ensure_post_fingerprints(folder, p, meta=meta, save=False)
-                after = json.dumps(get_post_meta_entry(meta, p["key"]) or {}, sort_keys=True)
-                if before != after:
-                    meta_dirty = True
-                for lf in f_infos:
-                    dist = hamming_distance(new_dhash, lf.get("dhash"))
-                    if dist <= 6:
-                        local_area = int(lf.get("w") or 0) * int(lf.get("h") or 0)
-                        local_size = int(lf.get("size") or 0)
-                        keep_existing = True
-                        if new_area > 0 and local_area > 0:
-                            if new_area > local_area * 1.15:
-                                keep_existing = False
-                            elif new_area >= local_area * 0.95 and new_size > local_size * 1.25:
-                                keep_existing = False
-                        if meta_dirty:
-                            save_folder_meta(folder, meta)
-                        plat_label = p_meta.get("platform") or "本地"
-                        return {
-                            "is_dup": True,
-                            "keep_existing": keep_existing,
-                            "reason": f"内容重复（与{plat_label} {p.get('date') or ''} 作品视觉一致）",
-                            "matched": {"key": p["key"], "folder": folder.name, "distance": dist},
-                        }
-            else:
-                # 纯视频：比对发布日期相近且体积相近
-                if days <= 3.0 and in_total == len(p_files) and new_size > 0:
-                    for lf in p_files:
-                        lsize = int(lf.get("size") or 0)
-                        if lsize > 0 and 0.85 <= (new_size / lsize) <= 1.15:
-                            return {
-                                "is_dup": True,
-                                "keep_existing": lsize >= new_size,
-                                "reason": f"内容重复（同日视频文件体积相近：{p.get('date') or ''}）",
-                                "matched": {"key": p["key"], "folder": folder.name},
-                            }
+
+                local_area = int(lf.get("w") or 0) * int(lf.get("h") or 0)
+                local_size = int(lf.get("size") or 0)
+                keep_existing = True
+                if not exact:
+                    if new_area > 0 and local_area > 0:
+                        if new_area > local_area * 1.15:
+                            keep_existing = False
+                        elif new_area >= local_area * 0.95 and new_size > local_size * 1.25:
+                            keep_existing = False
+
+                if in_plat:
+                    merged_plats = infer_meta_platforms(p_meta, p_plat)
+                    if in_plat not in merged_plats:
+                        merged_plats.append(in_plat)
+                    if keep_existing:
+                        posts_map_entry = get_post_meta_entry(meta, p["key"])
+                        if isinstance(posts_map_entry, dict):
+                            posts_map_entry["platforms"] = merged_plats
+                            meta_dirty = True
+                    else:
+                        item["_extra_platforms"] = merged_plats
+                if meta_dirty:
+                    save_folder_meta(folder, meta)
+                plat_label = p_plat or "本地"
+                reason = (
+                    f"完全相同的文件（与{plat_label} {p.get('date') or ''} 一致）"
+                    if exact
+                    else f"同画面不同分辨率（与{plat_label} {p.get('date') or ''} 一致）"
+                )
+                return {
+                    "is_dup": True,
+                    "keep_existing": keep_existing,
+                    "reason": reason,
+                    "matched": {
+                        "key": p["key"],
+                        "folder": folder.name,
+                        "distance": 0 if exact else hamming_distance(new_dhash, lf.get("dhash")),
+                    },
+                }
+
         if meta_dirty:
             save_folder_meta(folder, meta)
     return None
 
 
-def _aspect_ratios(files_info):
-    ratios = []
-    for f in files_info:
-        w = int(f.get("w") or 0)
-        h = int(f.get("h") or 0)
-        if w > 0 and h > 0:
-            ratios.append(round(w / h, 2))
-    return ratios
-
-
 def _compare_posts(a, b):
-    """比较两条已落盘作品是否重复，返回 (level, reason) 或 (None, '')。"""
+    """严格比对两条已落盘作品：仅当文件完全相同（SHA-256）或全部图片画面完全一致时才判定重复。"""
     if not _types_compatible(a["type"], b["type"]):
         return None, ""
-    days = _days_between(a["ts"], a["date"], b["ts"], b["date"])
 
-    # Signal A: 图片 dHash 视觉比对
-    ha = [f["dhash"] for f in a["file_infos"] if f.get("dhash")]
-    hb = [f["dhash"] for f in b["file_infos"] if f.get("dhash")]
-    if ha and hb:
+    fa = a.get("file_infos") or []
+    fb = b.get("file_infos") or []
+    if not fa or not fb:
+        return None, ""
+
+    # 1. 完全相同的文件（所有文件 SHA-256 一一匹配）
+    sa = sorted(str(f.get("sha256") or "") for f in fa)
+    sb = sorted(str(f.get("sha256") or "") for f in fb)
+    if all(sa) and sa == sb:
+        return "confirmed", f"完全相同的文件（{len(sa)} 个文件 SHA-256 完全一致）"
+
+    # 2. 同画面图片的不同分辨率版本（图片数量相同且每一张均画面一致）
+    img_a = [f for f in fa if f.get("dhash")]
+    img_b = [f for f in fb if f.get("dhash")]
+    if img_a and img_b and len(img_a) == len(img_b):
+        used = set()
         matches = 0
-        for h1 in ha:
-            if any(hamming_distance(h1, h2) <= 6 for h2 in hb):
-                matches += 1
-        min_cnt = min(len(ha), len(hb))
-        if (min_cnt == 1 and matches == 1) or (min_cnt >= 2 and matches >= max(2, (min_cnt + 1) // 2)):
-            reasons = [f"{matches}/{min_cnt} 张图片视觉一致"]
-            if days <= 3.0:
-                reasons.append("同日发布" if a["date"] == b["date"] else f"日期相差 {int(round(days))} 天")
-            if len(ha) == len(hb):
-                reasons.append(f"同为 {len(ha)} 张图")
-            return "confirmed", " · ".join(reasons)
-
-    # Signal B: 发布日期 + 图片数量 + 比例 + 体积/文案
-    if days <= 3.0 and a["img_count"] >= 2 and a["img_count"] == b["img_count"]:
-        ra = _aspect_ratios(a["file_infos"])
-        rb = _aspect_ratios(b["file_infos"])
-        ratio_ok = (
-            len(ra) == len(rb) and len(ra) > 0
-            and all(abs(x - y) <= 0.08 for x, y in zip(ra, rb))
-        )
-        size_ratio = (a["bytes"] / b["bytes"]) if b["bytes"] > 0 else 0
-        size_ok = 0.35 <= size_ratio <= 2.85
-        tsim = _text_similarity(a["title"], b["title"])
-        if ratio_ok and (size_ok or tsim >= 0.4):
-            reasons = [
-                "同日发布" if a["date"] == b["date"] else f"发布日期相差 {int(round(days))} 天",
-                f"同为 {a['img_count']} 张图且尺寸比例一致",
-            ]
-            if tsim >= 0.4:
-                reasons.append("文案相似")
-            return "suspected", " · ".join(reasons)
-
-    # Signal C: 纯视频同日体积接近
-    if a["type"] == "视频" and b["type"] == "视频" and days <= 3.0 and a["bytes"] > 0 and b["bytes"] > 0:
-        ratio = a["bytes"] / b["bytes"]
-        if 0.85 <= ratio <= 1.15:
-            return "suspected", f"同日视频且文件体积接近（{round(ratio * 100)}%）"
+        for f1 in img_a:
+            for idx, f2 in enumerate(img_b):
+                if idx in used:
+                    continue
+                if _is_same_image_visual(f1, f2):
+                    used.add(idx)
+                    matches += 1
+                    break
+        if matches == len(img_a):
+            return "confirmed", f"同画面不同分辨率（{matches}/{len(img_a)} 张图片画面完全一致）"
 
     return None, ""
 
@@ -605,21 +589,26 @@ def scan_creator_duplicates(root, folders, default_platforms=None):
 
     default_platforms = default_platforms or {}
     all_posts = []
+    folder_metas = {}
     for folder in _dedup_folders(folders):
         posts, _, _ = gallery.scan_creator_posts(folder, default_platform=default_platforms.get(folder.name, ""))
         if not posts:
             continue
         meta = load_folder_meta(folder)
-        before_snap = json.dumps(meta, sort_keys=True)
+        folder_metas[folder] = (meta, json.dumps(meta, sort_keys=True))
         for p in posts:
             f_infos = ensure_post_fingerprints(folder, p, meta=meta, save=False)
             p_meta = get_post_meta_entry(meta, p["key"]) or {}
+            p_plat = infer_meta_platform(p_meta, p.get("platform") or default_platforms.get(folder.name, ""))
+            p_plats = infer_meta_platforms(p_meta, p_plat)
             total_pixels = sum(int(f.get("w") or 0) * int(f.get("h") or 0) for f in f_infos)
             img_cnt = sum(1 for f in f_infos if Path(f["name"]).suffix.lower() in config.IMAGE_EXT)
             all_posts.append({
                 "key": p["key"],
                 "folder": folder.name,
-                "platform": p.get("platform") or p_meta.get("platform") or default_platforms.get(folder.name, ""),
+                "_folder_path": folder,
+                "platform": p_plat,
+                "platforms": p_plats,
                 "title": p.get("title") or "",
                 "type": p.get("type") or "",
                 "date": p.get("date") or "",
@@ -633,8 +622,6 @@ def scan_creator_duplicates(root, folders, default_platforms=None):
                 "files": p.get("files") or [],
                 "file_infos": f_infos,
             })
-        if json.dumps(meta, sort_keys=True) != before_snap:
-            save_folder_meta(folder, meta)
 
     n = len(all_posts)
     parent = list(range(n))
@@ -669,6 +656,20 @@ def scan_creator_duplicates(root, folders, default_platforms=None):
             continue
         items = [all_posts[i] for i in idxs]
         items.sort(key=lambda x: (x["total_pixels"], x["bytes"], x["img_count"]), reverse=True)
+        cluster_platforms = []
+        for it in items:
+            for pl in (it.get("platforms") or [it.get("platform")]):
+                np = _norm_platform_name(pl)
+                if np and np not in cluster_platforms:
+                    cluster_platforms.append(np)
+        if len(cluster_platforms) > 1:
+            for it in items:
+                f_obj = it.get("_folder_path")
+                if f_obj in folder_metas:
+                    m_obj, _ = folder_metas[f_obj]
+                    ent = get_post_meta_entry(m_obj, it["key"])
+                    if isinstance(ent, dict):
+                        ent["platforms"] = list(cluster_platforms)
         reasons_list = []
         levels = set()
         for i in idxs:
@@ -683,6 +684,7 @@ def scan_creator_duplicates(root, folders, default_platforms=None):
                 "key": it["key"],
                 "folder": it["folder"],
                 "platform": it["platform"],
+                "platforms": list(cluster_platforms) if cluster_platforms else (it.get("platforms") or []),
                 "title": it["title"],
                 "type": it["type"],
                 "date": it["date"],
@@ -696,9 +698,14 @@ def scan_creator_duplicates(root, folders, default_platforms=None):
             })
         groups.append({
             "level": group_level,
+            "platforms": cluster_platforms,
             "reason": "；".join(reasons_list[:2]) or "内容高度相似",
             "items": out_items,
         })
+
+    for f_obj, (m_obj, before_snap) in folder_metas.items():
+        if json.dumps(m_obj, sort_keys=True) != before_snap:
+            save_folder_meta(f_obj, m_obj)
 
     return {
         "ok": True,

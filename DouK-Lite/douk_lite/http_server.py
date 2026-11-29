@@ -17,7 +17,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from douk_lite import comfy_batch, config, dedup, douk_api, downloader, gallery, media, state, weibo_api, xhs_api
+from douk_lite import comfy_batch, config, dedup, douk_api, downloader, gallery, ig_api, media, state, weibo_api, x_api, xhs_api
 
 _CLIENT_DISCONNECT = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
@@ -25,6 +25,8 @@ _CLIENT_DISCONNECT = (BrokenPipeError, ConnectionResetError, ConnectionAbortedEr
 _PROXY_IMG_HOSTS = (
     "xhscdn.com", "xiaohongshu.com",
     "sinaimg.cn", "weibo.com", "weibo.cn", "weibocdn.com", "sina.cn",
+    "instagram.com", "cdninstagram.com", "fbcdn.net",
+    "x.com", "twitter.com", "twimg.com",
     "douyin.com", "iesdouyin.com", "douyinpic.com", "byteimg.com", "snssdk.com", "ibytedtos.com",
     "douyinvod.com", "bytecdn.cn", "bytedance.com", "amemv.com", "zjcdn.com", "byteorge.com",
 )
@@ -568,6 +570,20 @@ class Handler(BaseHTTPRequestHandler):
                 offset = 0
             return self._json(douk_api.fetch_douyin_followings(offset=offset))
 
+        if path == "/api/discover/users/search":
+            plat = (query.get("platform") or ["all"])[0].strip().lower() or "all"
+            kw = (query.get("q") or query.get("keyword") or [""])[0]
+            try:
+                page = int((query.get("page") or ["1"])[0])
+            except ValueError:
+                page = 1
+            if plat == "all":
+                return self._json(_search_users_all_platforms(kw, page=page))
+            res = _search_users_single_platform(plat, kw, page=page)
+            if isinstance(res, dict) and isinstance(res.get("items"), list):
+                res["items"] = sorted(res["items"], key=lambda it: _parse_fans_count(it.get("fans")), reverse=True)
+            return self._json(res)
+
         if path == "/api/discover/weibo/user":
             uid = (query.get("uid") or [""])[0]
             since_id = (query.get("since_id") or [""])[0]
@@ -584,6 +600,36 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 page = 1
             return self._json(weibo_api.fetch_weibo_followings(page=page))
+
+        if path == "/api/discover/ig/user":
+            uname = (query.get("username") or query.get("id") or [""])[0]
+            cursor = (query.get("cursor") or [""])[0]
+            sec = f"ig_{uname}" if uname else ""
+            return self._json(_mark_discover_exists(ig_api.fetch_ig_user_preview(uname, cursor=cursor), sec))
+
+        if path == "/api/discover/ig/following":
+            cursor = (query.get("cursor") or [""])[0]
+            return self._json(ig_api.fetch_ig_followings(cursor=cursor))
+
+        if path == "/api/discover/ig/feed":
+            cat = (query.get("category") or ["explore"])[0]
+            cursor = (query.get("cursor") or [""])[0]
+            return self._json(ig_api.fetch_ig_discover_feed(cat, cursor=cursor))
+
+        if path == "/api/discover/x/user":
+            uname = (query.get("username") or query.get("id") or [""])[0]
+            cursor = (query.get("cursor") or [""])[0]
+            sec = f"x_{uname}" if uname else ""
+            return self._json(_mark_discover_exists(x_api.fetch_x_user_preview(uname, cursor=cursor), sec))
+
+        if path == "/api/discover/x/following":
+            cursor = (query.get("cursor") or [""])[0]
+            return self._json(x_api.fetch_x_followings(cursor=cursor))
+
+        if path == "/api/discover/x/feed":
+            cat = (query.get("category") or ["for_you"])[0]
+            cursor = (query.get("cursor") or [""])[0]
+            return self._json(x_api.fetch_x_discover_feed(cat, cursor=cursor))
 
         if path == "/api/discover/weibo/feed":
             cat = (query.get("category") or ["beauty"])[0]
@@ -611,7 +657,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(403)
             is_xhs = "xhscdn.com" in media_url or "xiaohongshu.com" in media_url
             is_wb = any(h in media_url for h in ("sinaimg.cn", "weibo.com", "weibo.cn", "weibocdn.com", "sina.cn"))
-            referer = "https://www.xiaohongshu.com/" if is_xhs else ("https://weibo.com/" if is_wb else "https://www.douyin.com/")
+            is_ig = any(h in media_url for h in ("instagram.com", "cdninstagram.com", "fbcdn.net"))
+            is_x = any(h in media_url for h in ("twimg.com", "x.com", "twitter.com"))
+            referer = (
+                "https://www.xiaohongshu.com/" if is_xhs
+                else ("https://weibo.com/" if is_wb
+                      else ("https://www.instagram.com/" if is_ig
+                            else ("https://x.com/" if is_x else "https://www.douyin.com/")))
+            )
             headers = {
                 "User-Agent": config.UA,
                 "Referer": referer,
@@ -623,6 +676,8 @@ class Handler(BaseHTTPRequestHandler):
                     wb_dict = xhs_api.parse_cookie_dict(wb_raw)
                     if wb_dict:
                         headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in wb_dict.items())
+            elif is_ig or is_x:
+                pass
             elif not is_xhs:
                 dy_cookie = config.cookie_header()
                 if dy_cookie:
@@ -723,6 +778,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "message": "没认出链接，请粘贴作品链接或主页链接"})
                 return self._json({"ok": True, "target": target})
 
+            if path == "/api/discover/user/follow":
+                plat = str(body.get("platform") or "").strip().lower()
+                uid = str(body.get("id") or "").strip()
+                follow = bool(body.get("follow", True))
+                if plat == "xhs":
+                    return self._json(xhs_api.follow_xhs_user(uid, follow=follow))
+                if plat == "weibo":
+                    return self._json(weibo_api.follow_weibo_user(uid, follow=follow))
+                if plat == "instagram":
+                    return self._json(ig_api.follow_ig_user(uid, follow=follow))
+                if plat == "x":
+                    return self._json(x_api.follow_x_user(uid, follow=follow))
+                return self._json({"ok": False, "message": "该平台暂不支持网页端直接关注"})
+
             if path == "/api/works/start":
                 target = douk_api.parse_target(body.get("text", ""))
                 if not target:
@@ -763,6 +832,26 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         threading.Thread(
                             target=weibo_api.run_weibo_account_job,
+                            args=(job, target, tab, recent_days), daemon=True,
+                        ).start()
+                elif target.get("platform") == "instagram":
+                    if target["kind"] == "work":
+                        threading.Thread(
+                            target=ig_api.run_ig_work_job, args=(job, target), daemon=True,
+                        ).start()
+                    else:
+                        threading.Thread(
+                            target=ig_api.run_ig_account_job,
+                            args=(job, target, tab, recent_days), daemon=True,
+                        ).start()
+                elif target.get("platform") == "x":
+                    if target["kind"] == "work":
+                        threading.Thread(
+                            target=x_api.run_x_work_job, args=(job, target), daemon=True,
+                        ).start()
+                    else:
+                        threading.Thread(
+                            target=x_api.run_x_account_job,
                             args=(job, target, tab, recent_days), daemon=True,
                         ).start()
                 elif target["kind"] == "work":
@@ -871,11 +960,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"ok": False, "message": err_msg})
                     cfg["root"] = valid_root
                 for key in ("live_folder", "video_folder", "quality", "workers",
-                            "folder_template", "best_image", "xhs_cookie", "weibo_cookie", "dedup_check"):
+                            "folder_template", "best_image", "xhs_cookie", "weibo_cookie", "ig_cookie", "x_cookie", "dedup_check"):
                     if key in body:
                         if key == "dedup_check":
                             cfg[key] = bool(body[key])
-                        elif key in ("weibo_cookie", "xhs_cookie"):
+                        elif key in ("weibo_cookie", "xhs_cookie", "ig_cookie", "x_cookie"):
                             raw_ck = str(body[key] or "").strip()
                             if raw_ck:
                                 norm_ck, _ = xhs_api.format_cookie_header(raw_ck)
@@ -887,10 +976,14 @@ class Handler(BaseHTTPRequestHandler):
                 config.save_config(cfg)
                 state.invalidate_library()
                 wb_dict = xhs_api.parse_cookie_dict(cfg.get("weibo_cookie") or "")
+                ig_dict = xhs_api.parse_cookie_dict(cfg.get("ig_cookie") or "")
+                x_dict = xhs_api.parse_cookie_dict(cfg.get("x_cookie") or "")
                 return self._json({
                     "ok": True,
                     "config": cfg,
                     "weibo_cookie_info": {"count": len(wb_dict), "has_login": bool(wb_dict.get("SUB"))},
+                    "ig_cookie_info": {"count": len(ig_dict), "has_login": bool(ig_dict.get("sessionid"))},
+                    "x_cookie_info": {"count": len(x_dict), "has_login": bool(x_dict.get("auth_token") and x_dict.get("ct0"))},
                 })
 
             if path == "/api/post/delete":
@@ -1036,6 +1129,26 @@ class Handler(BaseHTTPRequestHandler):
                         elif plat == "xhs":
                             canonical_sec = f"xhs_{pid}"
                             canonical_url = f"https://www.xiaohongshu.com/user/profile/{pid}"
+                        elif plat == "instagram":
+                            try:
+                                uinfo = ig_api.fetch_ig_user_info(username=pid)
+                                pid = uinfo.get("username") or pid
+                                nick = uinfo.get("nickname") or ""
+                                avatar = uinfo.get("avatar") or ""
+                            except Exception:
+                                pass
+                            canonical_sec = f"ig_{pid}"
+                            canonical_url = f"https://www.instagram.com/{pid}/"
+                        elif plat == "x":
+                            try:
+                                uinfo = x_api.fetch_x_user_info(pid)
+                                pid = uinfo.get("username") or pid
+                                nick = uinfo.get("nickname") or ""
+                                avatar = uinfo.get("avatar") or ""
+                            except Exception:
+                                pass
+                            canonical_sec = f"x_{pid}"
+                            canonical_url = f"https://x.com/{pid}"
                         else:
                             canonical_sec = pid
                             canonical_url = f"https://www.douyin.com/user/{pid}"
@@ -1480,6 +1593,98 @@ def _mark_discover_exists(payload, sec_uid=""):
         it["download_state"] = dl_state
         it["exists"] = dl_state == "all"
     return payload
+
+
+def _parse_fans_count(val):
+    if isinstance(val, (int, float)):
+        return max(0, int(val))
+    s = str(val or "").strip().lower().replace(",", "").replace("+", "")
+    if not s:
+        return 0
+    mult = 1
+    if s.endswith(("万", "w")):
+        mult = 10000
+        s = s[:-1]
+    elif s.endswith(("亿",)):
+        mult = 100000000
+        s = s[:-1]
+    elif s.endswith("k"):
+        mult = 1000
+        s = s[:-1]
+    elif s.endswith("m"):
+        mult = 1000000
+        s = s[:-1]
+    try:
+        return max(0, int(float(s) * mult))
+    except ValueError:
+        return 0
+
+
+def _search_users_single_platform(plat, kw, page=1):
+    if plat == "xhs":
+        return xhs_api.search_xhs_users(kw, page=page)
+    if plat == "weibo":
+        return weibo_api.search_weibo_users(kw)
+    if plat == "instagram":
+        return ig_api.search_ig_users(kw)
+    if plat == "x":
+        return x_api.search_x_users(kw)
+    if plat == "douyin":
+        r = douk_api.search_douyin_users(kw, pages=page)
+        return {"ok": r.get("ok", False), "message": r.get("message", ""), "items": r.get("users") or []}
+    return {"ok": False, "message": "不支持的平台", "items": []}
+
+
+def _search_users_all_platforms(kw, page=1):
+    from concurrent.futures import ThreadPoolExecutor
+
+    kw_s = (kw or "").strip()
+    if not kw_s:
+        return {"ok": False, "message": "请输入搜索关键词", "items": [], "platform_status": {}}
+
+    plats = ("xhs", "weibo", "instagram", "x")
+    per_plat_items = {}
+    platform_status = {}
+    with ThreadPoolExecutor(max_workers=len(plats)) as pool:
+        futs = {p: pool.submit(_search_users_single_platform, p, kw_s, page) for p in plats}
+        for p, fut in futs.items():
+            try:
+                res = fut.result() or {}
+            except Exception as exc:
+                res = {"ok": False, "message": str(exc), "items": []}
+            raw_items = list(res.get("items") or [])
+            for it in raw_items:
+                it["fans_num"] = _parse_fans_count(it.get("fans"))
+            raw_items.sort(key=lambda it: it.get("fans_num") or 0, reverse=True)
+            per_plat_items[p] = raw_items
+            platform_status[p] = {
+                "ok": bool(res.get("ok")),
+                "count": len(raw_items),
+                "message": str(res.get("message") or ""),
+                "need_cookie": bool(res.get("need_cookie")),
+            }
+
+    # 统一按粉丝量从高到低排序
+    combined = []
+    for p in plats:
+        combined.extend(per_plat_items.get(p) or [])
+    combined.sort(key=lambda it: it.get("fans_num") or 0, reverse=True)
+
+    any_ok = any(st["ok"] for st in platform_status.values())
+    msg = ""
+    if not combined:
+        if any_ok:
+            msg = f"各平台均未找到与「{kw_s}」相关的博主"
+        else:
+            msg = next((st["message"] for st in platform_status.values() if st["message"]), "搜索失败")
+
+    return {
+        "ok": any_ok,
+        "items": combined,
+        "has_more": False,
+        "platform_status": platform_status,
+        "message": msg,
+    }
 
 
 def main():

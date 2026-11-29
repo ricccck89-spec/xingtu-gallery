@@ -375,12 +375,12 @@ def main():
     gp_wb = gallery.gallery_payload(folder="李闽轩", platform="weibo")
     assert gp_wb["counts"]["filtered"] == 2 and all(p["platform"] == "weibo" for p in gp_wb["posts"])
 
-    # 下载前多信号查重
+    # 下载前不做宽泛启发式误判，必须等实际文件落盘后再比对
     pre_dup = dedup.check_item_duplicate(td3, {
         "platform": "xhs", "id": "xhs99", "type": "图集", "desc": "海边日常打卡",
         "create_time": "2026-11-20 15:00:00", "downloads": ["https://example.com/1.jpg"], "image_count": 1,
     }, [dy_dir, wb_dir])
-    assert pre_dup and pre_dup["score"] >= 55
+    assert pre_dup is None
 
     # 下载时视觉查重：低清重复保留旧图，更高清允许保留
     dl_dup_lo = dedup.check_downloaded_file_duplicate(p_lo, {

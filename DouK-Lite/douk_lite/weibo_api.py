@@ -6,9 +6,12 @@ import json
 import re
 import ssl
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
+
+from curl_cffi import requests as cffi_requests
 
 from f2.apps.weibo.api import WeiboAPIEndpoints as wbendpoint
 from f2.apps.weibo.crawler import WeiboCrawler
@@ -731,12 +734,21 @@ def _weibo_json_get(url, cookie, referer="https://weibo.com/"):
     xsrf = xhs_api.parse_cookie_dict(cookie).get("XSRF-TOKEN")
     if xsrf:
         hdrs["X-XSRF-TOKEN"] = xsrf
-    req = urllib.request.Request(url, headers=hdrs)
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
+    last_exc = None
+    for attempt in range(2):
+        try:
+            resp = cffi_requests.get(url, headers=hdrs, impersonate="chrome124", timeout=15)
+            if resp.status_code >= 400:
+                raise urllib.error.HTTPError(url, resp.status_code, f"HTTP {resp.status_code}", resp.headers, None)
+            return resp.json()
+        except urllib.error.HTTPError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(0.25)
+                continue
+            raise last_exc
 
 
 def _resolve_self_weibo_uid(cookie):
@@ -943,3 +955,123 @@ def fetch_weibo_discover_feed(category="beauty", max_id="0", refresh=0):
         "max_id": next_max,
         "has_more": bool(out and next_max and next_max != str(max_id or "")),
     }
+
+
+def _weibo_json_post(url, cookie, payload=None, referer=WB_WEB, timeout=15):
+    headers = {
+        "User-Agent": config.UA,
+        "Referer": referer or WB_WEB,
+        "Origin": WB_WEB,
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json;charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    if cookie:
+        headers["Cookie"] = cookie
+        m = re.search(r"(?:^|;\s*)XSRF-TOKEN=([^;]+)", cookie)
+        if m:
+            headers["X-XSRF-TOKEN"] = urllib.parse.unquote(m.group(1).strip())
+    data = json.dumps(payload or {}).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="ignore")
+    return json.loads(raw)
+
+
+def search_weibo_users(keyword):
+    """按关键词搜索微博博主账号。"""
+    kw = (keyword or "").strip()
+    if not kw:
+        return {"ok": False, "message": "请输入搜索关键词", "items": []}
+    cookie, has_login = _get_weibo_cookie(allow_visitor=True)
+    if not cookie:
+        return {
+            "ok": False,
+            "need_cookie": True,
+            "message": "请先在右上角「设置 → 微博 Cookie」中填入 weibo.com Cookie",
+            "items": [],
+        }
+    url = f"{WB_WEB}/ajax/side/search?q={urllib.parse.quote(kw)}"
+    try:
+        resp = _weibo_json_get(url, cookie, referer=f"{WB_WEB}/")
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return {"ok": False, "need_cookie": True, "message": "微博 Cookie 已失效，请重新粘贴 weibo.com Cookie", "items": []}
+        return {"ok": False, "message": f"搜索微博博主失败：HTTP {exc.code}", "items": []}
+    except Exception as exc:
+        return {"ok": False, "message": f"搜索微博博主失败：{exc}", "items": []}
+
+    users = ((resp or {}).get("data") or {}).get("user") or []
+    items = []
+    for u in users:
+        if not isinstance(u, dict):
+            continue
+        uid_item = str(u.get("uid") or u.get("idstr") or u.get("id") or "").strip()
+        if not uid_item:
+            continue
+        nickname = str(u.get("nick") or u.get("screen_name") or "").strip() or "微博用户"
+        items.append({
+            "platform": "weibo",
+            "id": uid_item,
+            "nickname": nickname,
+            "avatar": str(u.get("avatar_hd") or u.get("avatar_large") or "").strip(),
+            "desc": str(u.get("note") or u.get("description") or "").strip(),
+            "fans": int(u.get("followers_count") or 0),
+            "followed": bool(u.get("following")),
+            "user_url": f"{WB_WEB}/u/{uid_item}",
+        })
+
+    if items:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _enrich(it):
+            if it["fans"] > 0 and it["avatar"]:
+                return
+            try:
+                p = _weibo_json_get(
+                    f"{WB_WEB}/ajax/profile/info?uid={urllib.parse.quote(it['id'])}",
+                    cookie,
+                    referer=f"{WB_WEB}/u/{it['id']}",
+                )
+                pu = ((p or {}).get("data") or {}).get("user") or {}
+                if isinstance(pu, dict):
+                    if not it["fans"]:
+                        it["fans"] = int(pu.get("followers_count") or 0)
+                    if not it["avatar"]:
+                        it["avatar"] = str(pu.get("avatar_hd") or pu.get("avatar_large") or "").strip()
+                    if not it["desc"]:
+                        it["desc"] = str(pu.get("description") or "").strip()
+                    it["followed"] = bool(pu.get("following") or it["followed"])
+            except Exception:
+                pass
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            list(pool.map(_enrich, items[:10]))
+
+    return {"ok": True, "items": items, "has_more": False}
+
+
+def follow_weibo_user(uid, follow=True):
+    """关注或取消关注微博博主。"""
+    target_uid = str(uid or "").strip()
+    if not target_uid:
+        return {"ok": False, "message": "缺少微博用户 ID"}
+    cookie, has_login = _get_weibo_cookie(allow_visitor=False)
+    if not cookie or not has_login:
+        return {
+            "ok": False,
+            "need_cookie": True,
+            "message": "请先在右上角「设置 → 微博 Cookie」中填入 weibo.com 登录 Cookie（需含 SUB）",
+        }
+    url = f"{WB_WEB}/ajax/friendships/{'create' if follow else 'destroy'}"
+    try:
+        resp = _weibo_json_post(url, cookie, payload={"uid": target_uid}, referer=f"{WB_WEB}/u/{target_uid}")
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return {"ok": False, "need_cookie": True, "message": "微博 Cookie 已失效，请重新粘贴 weibo.com Cookie"}
+        return {"ok": False, "message": f"{'关注' if follow else '取消关注'}失败：HTTP {exc.code}"}
+    except Exception as exc:
+        return {"ok": False, "message": f"{'关注' if follow else '取消关注'}失败：{exc}"}
+    if isinstance(resp, dict) and resp.get("ok") == 0:
+        return {"ok": False, "message": resp.get("msg") or resp.get("message") or "操作失败"}
+    return {"ok": True, "followed": bool(follow)}

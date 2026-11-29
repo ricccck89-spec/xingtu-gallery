@@ -43,6 +43,8 @@ DEFAULT_CONFIG = {
     "best_image": True,
     "xhs_cookie": "",
     "weibo_cookie": "",
+    "ig_cookie": "",
+    "x_cookie": "",
     "dedup_check": True,
 }
 

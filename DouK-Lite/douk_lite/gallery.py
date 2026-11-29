@@ -39,6 +39,10 @@ def _infer_platform_from_sec(sec_uid):
         return "xhs"
     if sec.startswith("wb_"):
         return "weibo"
+    if sec.startswith("ig_"):
+        return "instagram"
+    if sec.startswith("x_"):
+        return "x"
     return "douyin" if sec else ""
 
 
@@ -90,13 +94,15 @@ def scan_creator_posts(folder, nickname="", default_platform=""):
             ptype = "实况" if has_img and has_vid else ("视频" if has_vid else "图集")
 
         p_meta = dedup.get_post_meta_entry(folder_meta, base)
-        plat = (p_meta or {}).get("platform") or default_platform
+        plat = dedup.infer_meta_platform(p_meta, default_platform)
+        plats = dedup.infer_meta_platforms(p_meta, plat)
 
         cover = next((f[0] for f in files if f[0].suffix.lower() in config.IMAGE_EXT), files[0][0])
         posts.append({
             "key": base,
             "folder": folder.name,
             "platform": plat,
+            "platforms": plats,
             "title": (desc if desc else ("无标题" if m else base)),
             "type": ptype,
             "date": date,
@@ -250,7 +256,17 @@ def creator_dir_info(root, entry=None, folder_name="", refresh=False, default_pl
             with state._lib_lock:
                 state._lib_cache[key] = {"posts": posts, "files": files, "bytes": total}
         if default_platform:
-            posts = [{**p, "platform": p.get("platform") or default_platform} for p in posts]
+            posts = [
+                {
+                    **p,
+                    "platform": p.get("platform") or default_platform,
+                    "platforms": dedup.infer_meta_platforms(
+                        {"platforms": p.get("platforms") or []},
+                        p.get("platform") or default_platform,
+                    ),
+                }
+                for p in posts
+            ]
         return {
             "folder": name, "path": str(target), "uid": uid,
             "nickname": nickname, "posts": posts, "files": files,
@@ -456,18 +472,23 @@ def resolve_creator_scope(root, group="", sec_uid="", folder="", refresh=False):
 
     folder_names = []
     default_platforms = {}
+    own_folder_platforms = {}
     accounts = []
     platforms = []
 
-    def _add_folder(fn, plat=""):
+    def _add_folder(fn, plat="", is_own=False):
         if not fn:
             return
         name = Path(fn).name
         if (root / name).is_dir():
             if name not in folder_names:
                 folder_names.append(name)
-            if plat and name not in default_platforms:
-                default_platforms[name] = plat
+            if plat:
+                if is_own:
+                    own_folder_platforms[name] = plat
+                    default_platforms[name] = plat
+                elif name not in own_folder_platforms and name not in default_platforms:
+                    default_platforms[name] = plat
 
     for e in matched_entries:
         sec = str(e.get("sec_uid") or "").strip()
@@ -476,12 +497,12 @@ def resolve_creator_scope(root, group="", sec_uid="", folder="", refresh=False):
             platforms.append(plat)
         ef = e.get("folder") or ""
         tf = e.get("target_folder") or ""
-        _add_folder(tf, plat)
-        _add_folder(ef, plat)
+        _add_folder(tf, plat, is_own=False)
+        _add_folder(ef, plat, is_own=True)
         if not ef and not tf:
             info = creator_dir_info(root, entry=e, refresh=refresh, default_platform=plat)
             if info:
-                _add_folder(info["folder"], plat)
+                _add_folder(info["folder"], plat, is_own=True)
         accounts.append({
             "platform": plat,
             "sec_uid": sec,
@@ -512,9 +533,11 @@ def resolve_creator_scope(root, group="", sec_uid="", folder="", refresh=False):
         total_bytes += info["bytes"]
         for p in info["posts"]:
             plat = p.get("platform") or default_platforms.get(fn, "")
-            if plat and plat not in platforms:
-                platforms.append(plat)
-            merged_posts.append({**p, "platform": plat})
+            plats = dedup.infer_meta_platforms({"platforms": p.get("platforms") or []}, plat)
+            for pl in plats:
+                if pl and pl not in platforms:
+                    platforms.append(pl)
+            merged_posts.append({**p, "platform": plat, "platforms": plats})
 
     merged_posts.sort(key=lambda x: (x.get("time") or "", x.get("key") or ""), reverse=True)
     primary_entry = matched_entries[0] if matched_entries else None
@@ -572,7 +595,7 @@ def _gallery_snapshot(root, refresh=False):
 
     posts = []
     type_counts = {"视频": 0, "图集": 0, "实况": 0}
-    platform_counts = {"douyin": 0, "xhs": 0, "weibo": 0}
+    platform_counts = {"douyin": 0, "xhs": 0, "weibo": 0, "instagram": 0, "x": 0}
     total_files = 0
     total_bytes = 0
     for d in dirs:
@@ -597,12 +620,15 @@ def _gallery_snapshot(root, refresh=False):
         for p in d["posts"]:
             item = dict(p)
             plat = item.get("platform") or def_plat
+            plats = dedup.infer_meta_platforms({"platforms": item.get("platforms") or []}, plat)
             item["platform"] = plat
+            item["platforms"] = plats
             item["creator"] = meta
             posts.append(item)
             type_counts[p["type"]] = type_counts.get(p["type"], 0) + 1
-            if plat:
-                platform_counts[plat] = platform_counts.get(plat, 0) + 1
+            for pl in plats:
+                if pl:
+                    platform_counts[pl] = platform_counts.get(pl, 0) + 1
 
     posts.sort(key=lambda x: (x.get("time") or "", x.get("key") or ""), reverse=True)
     local = [c for c in creators if c.get("local")]
@@ -635,7 +661,7 @@ def gallery_payload(folder="", post_type="", q="", sort="newest", offset=0, limi
     plat_filter = (platform or "").strip().lower()
     picked = []
     context_counts = {"视频": 0, "图集": 0, "实况": 0}
-    platform_counts = {"douyin": 0, "xhs": 0, "weibo": 0}
+    platform_counts = {"douyin": 0, "xhs": 0, "weibo": 0, "instagram": 0, "x": 0}
     for p in snap["posts"]:
         cr = p["creator"]
         if folder:
@@ -646,9 +672,11 @@ def gallery_payload(folder="", post_type="", q="", sort="newest", offset=0, limi
             if keyword not in hay:
                 continue
         plat = p.get("platform") or ""
-        if plat:
-            platform_counts[plat] = platform_counts.get(plat, 0) + 1
-        if plat_filter and plat != plat_filter:
+        plats = p.get("platforms") or ([plat] if plat else [])
+        for pl in plats:
+            if pl:
+                platform_counts[pl] = platform_counts.get(pl, 0) + 1
+        if plat_filter and plat_filter not in plats:
             continue
         context_counts[p["type"]] = context_counts.get(p["type"], 0) + 1
         if post_type and p["type"] != post_type:

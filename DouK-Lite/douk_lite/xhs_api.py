@@ -5,6 +5,7 @@ import json
 import re
 import ssl
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -978,3 +979,88 @@ def fetch_my_followings(cursor="", num=20):
         "has_more": bool(data.get("has_more")),
         "self_nickname": me_info.get("nickname", ""),
     }
+
+
+def search_xhs_users(keyword, page=1, page_size=20):
+    """按关键词搜索小红书博主账号。"""
+    kw = (keyword or "").strip()
+    if not kw:
+        return {"ok": False, "message": "请输入搜索关键词", "items": []}
+    cfg = config.load_config()
+    raw_cookie = (cfg.get("xhs_cookie") or "").strip()
+    _, _, has_session = _ensure_cookies(raw_cookie)
+    if not has_session:
+        return {
+            "ok": False,
+            "need_cookie": True,
+            "message": "请先在右上角「设置」中填入小红书 Cookie（需含 web_session）",
+            "items": [],
+        }
+    p = max(1, int(page or 1))
+    ps = max(1, min(int(page_size or 20), 30))
+    payload = {
+        "search_user_request": {
+            "keyword": kw,
+            "search_id": uuid.uuid4().hex[:16],
+            "page": p,
+            "page_size": ps,
+            "biz_type": "web_search_user",
+            "request_id": f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}",
+        }
+    }
+    try:
+        resp = _signed_request("POST", "/api/sns/web/v1/search/usersearch", payload=payload, raw_cookie=raw_cookie)
+    except Exception as exc:
+        return {"ok": False, "message": f"搜索小红书博主失败：{exc}", "items": []}
+    if not resp.get("success"):
+        return {"ok": False, "message": _api_error_message(resp), "items": []}
+
+    data = resp.get("data") or {}
+    items = []
+    for u in data.get("users") or []:
+        if not isinstance(u, dict):
+            continue
+        uid_item = str(u.get("id") or u.get("user_id") or "").strip()
+        if not uid_item:
+            continue
+        token = str(u.get("xsec_token") or "").strip()
+        nickname = str(u.get("name") or u.get("nickname") or "").strip() or "小红书用户"
+        avatar = _format_cdn_url(u.get("image") or u.get("images") or u.get("avatar") or "")
+        user_url = f"{XHS_WEB}/user/profile/{uid_item}" + (f"?xsec_token={urllib.parse.quote(token)}" if token else "")
+        items.append({
+            "platform": "xhs",
+            "id": uid_item,
+            "nickname": nickname,
+            "avatar": avatar,
+            "desc": str(u.get("sub_title") or u.get("desc") or "").strip(),
+            "fans": u.get("fans") or 0,
+            "followed": bool(u.get("followed") or u.get("is_follow")),
+            "xsec_token": token,
+            "user_url": user_url,
+        })
+    return {
+        "ok": True,
+        "items": items,
+        "page": p,
+        "has_more": len(items) >= ps,
+    }
+
+
+def follow_xhs_user(user_id, follow=True):
+    """关注或取消关注小红书博主。"""
+    uid = str(user_id or "").strip()
+    if not uid:
+        return {"ok": False, "message": "缺少小红书用户 ID"}
+    cfg = config.load_config()
+    raw_cookie = (cfg.get("xhs_cookie") or "").strip()
+    _, _, has_session = _ensure_cookies(raw_cookie)
+    if not has_session:
+        return {"ok": False, "need_cookie": True, "message": "请先在右上角「设置」中填入小红书 Cookie（需含 web_session）"}
+    api_path = "/api/sns/web/v1/user/follow" if follow else "/api/sns/web/v1/user/unfollow"
+    try:
+        resp = _signed_request("POST", api_path, payload={"target_user_id": uid}, raw_cookie=raw_cookie)
+    except Exception as exc:
+        return {"ok": False, "message": f"{'关注' if follow else '取消关注'}失败：{exc}"}
+    if not resp.get("success"):
+        return {"ok": False, "message": _api_error_message(resp)}
+    return {"ok": True, "followed": bool(follow)}

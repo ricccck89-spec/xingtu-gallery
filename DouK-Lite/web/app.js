@@ -28,6 +28,7 @@ const state = {
   tab: "post",
   view: "gallery",
   discover: {
+    mode: "feed",
     platform: "xhs",
     category: "homefeed.fashion_v3",
     cursorScore: "",
@@ -43,6 +44,16 @@ const state = {
     wbLoaded: false,
     wbLoading: false,
     wbItems: [],
+    igCategory: "explore",
+    igCursor: "",
+    igLoaded: false,
+    igLoading: false,
+    igItems: [],
+    xCategory: "for_you",
+    xCursor: "",
+    xLoaded: false,
+    xLoading: false,
+    xItems: [],
     dyCategory: "beauty",
     dyOffset: 0,
     dyCursor: 0,
@@ -56,7 +67,10 @@ const state = {
       xhs: { items: [], cursor: "", hasMore: false, loaded: false, loading: false },
       douyin: { items: [], offset: 0, hasMore: false, loaded: false, loading: false },
       weibo: { items: [], page: 1, hasMore: false, loaded: false, loading: false },
+      instagram: { items: [], cursor: "", hasMore: false, loaded: false, loading: false },
+      x: { items: [], cursor: "", hasMore: false, loaded: false, loading: false },
     },
+    search: { active: false, platform: "all", q: "", page: 1, hasMore: false, loading: false, items: [], allItems: [], platformStatus: {} },
   },
   creators: [],
   selected: new Set(),
@@ -110,6 +124,8 @@ const PLATFORM_LABEL = {
   douyin: "抖音",
   xhs: "小红书",
   weibo: "微博",
+  instagram: "INS",
+  x: "X",
 };
 
 function platformLabel(p) {
@@ -807,8 +823,13 @@ async function loadSettings() {
     $("setFolderTpl").value = r.config?.folder_template || "UID{uid}_{nickname}_发布作品";
     $("setWorkers").value = r.config?.workers || 3;
     $("setXhsCookie").value = r.config?.xhs_cookie || "";
+    updateXhsCookieStatus();
     if ($("setWeiboCookie")) $("setWeiboCookie").value = r.config?.weibo_cookie || "";
     updateWeiboCookieStatus();
+    if ($("setIgCookie")) $("setIgCookie").value = r.config?.ig_cookie || "";
+    updateIgCookieStatus();
+    if ($("setXCookie")) $("setXCookie").value = r.config?.x_cookie || "";
+    updateXCookieStatus();
     previewTpl();
     $("destPath").value = r.config?.root || "";
     $("destPath").title = r.config?.root || "";
@@ -874,29 +895,108 @@ function parseCookiePreview(raw) {
   return out;
 }
 
-function updateWeiboCookieStatus() {
-  const el = $("weiboCookieStatus");
-  const inp = $("setWeiboCookie");
-  if (!el || !inp) return;
+function updateCookieCardUI(inputId, statusId, badgeId, requiredKeys, emptyMsg, warnMsg) {
+  const inp = $(inputId);
+  const el = $(statusId);
+  const badge = $(badgeId);
+  if (!inp) return;
   const raw = inp.value.trim();
   if (!raw) {
-    el.textContent = "未填写（仅可解析公开单条微博和发现频道，无法读微博关注）";
+    if (el) el.textContent = emptyMsg;
+    if (badge) {
+      badge.textContent = "未填写";
+      badge.className = "cookie-pill";
+    }
     return;
   }
   const parsed = parseCookiePreview(raw);
   const cnt = Object.keys(parsed).length;
   if (!cnt) {
-    el.textContent = "暂未识别出 Cookie 字段，请检查粘贴内容";
+    if (el) el.textContent = "暂未识别出 Cookie 字段，请检查粘贴内容";
+    if (badge) {
+      badge.textContent = "格式异常";
+      badge.className = "cookie-pill is-warn";
+    }
     return;
   }
-  const hasLogin = Boolean(parsed.SUB);
-  el.textContent = hasLogin
-    ? `已自动识别 ${cnt} 项 Cookie（含登录态 SUB），保存时自动格式化`
-    : `已识别 ${cnt} 项 Cookie，但未检测到 SUB 登录态，仅可解析公开单条/发现频道`;
+  const hasLogin = requiredKeys.every((k) => Boolean(parsed[k]));
+  if (el) {
+    el.textContent = hasLogin
+      ? `已识别 ${cnt} 项 Cookie，登录态有效`
+      : warnMsg(cnt);
+  }
+  if (badge) {
+    badge.textContent = hasLogin ? "已就绪" : "缺登录态";
+    badge.className = `cookie-pill ${hasLogin ? "is-ok" : "is-warn"}`;
+  }
 }
 
-$("setWeiboCookie")?.addEventListener("input", updateWeiboCookieStatus);
-$("setWeiboCookie")?.addEventListener("paste", () => setTimeout(updateWeiboCookieStatus, 20));
+function updateXhsCookieStatus() {
+  updateCookieCardUI(
+    "setXhsCookie", "xhsCookieStatus", "xhsCookieBadge", ["web_session"],
+    "未填写（无法浏览小红书推荐与博主主页）",
+    (cnt) => `已识别 ${cnt} 项，但缺少 web_session`,
+  );
+}
+
+function updateWeiboCookieStatus() {
+  updateCookieCardUI(
+    "setWeiboCookie", "weiboCookieStatus", "weiboCookieBadge", ["SUB"],
+    "未填写（仅可解析公开单条和发现频道）",
+    (cnt) => `已识别 ${cnt} 项，但缺少 SUB 登录态`,
+  );
+}
+
+function updateIgCookieStatus() {
+  updateCookieCardUI(
+    "setIgCookie", "igCookieStatus", "igCookieBadge", ["sessionid"],
+    "未填写（主页、搜博主与下载均需登录态）",
+    (cnt) => `已识别 ${cnt} 项，但缺少 sessionid`,
+  );
+}
+
+function updateXCookieStatus() {
+  updateCookieCardUI(
+    "setXCookie", "xCookieStatus", "xCookieBadge", ["auth_token", "ct0"],
+    "未填写（发现流、搜博主与下载均需登录态）",
+    (cnt) => `已识别 ${cnt} 项，但缺少 auth_token 或 ct0`,
+  );
+}
+
+for (const [id, fn] of [
+  ["setXhsCookie", updateXhsCookieStatus],
+  ["setWeiboCookie", updateWeiboCookieStatus],
+  ["setIgCookie", updateIgCookieStatus],
+  ["setXCookie", updateXCookieStatus],
+]) {
+  $(id)?.addEventListener("input", fn);
+  $(id)?.addEventListener("paste", () => setTimeout(fn, 20));
+}
+
+document.querySelectorAll("[data-clear-cookie]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const inp = $(btn.dataset.clearCookie);
+    if (!inp) return;
+    inp.value = "";
+    inp.dispatchEvent(new Event("input"));
+    inp.focus();
+  });
+});
+
+function setSettingsTab(tab) {
+  const isCookies = tab === "cookies";
+  document.querySelectorAll("#settingsNavTabs [data-stab]").forEach((b) => {
+    const on = b.dataset.stab === (isCookies ? "cookies" : "general");
+    b.classList.toggle("is-on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  if ($("settingsGeneralPane")) $("settingsGeneralPane").hidden = isCookies;
+  if ($("settingsCookiesPane")) $("settingsCookiesPane").hidden = !isCookies;
+}
+
+document.querySelectorAll("#settingsNavTabs [data-stab]").forEach((btn) => {
+  btn.addEventListener("click", () => setSettingsTab(btn.dataset.stab));
+});
 
 function previewTpl() {
   const tpl = $("setFolderTpl").value || "UID{uid}_{nickname}_发布作品";
@@ -954,6 +1054,7 @@ function setDedupCheck(on) {
 $("setDedupCheck")?.addEventListener("click", () => setDedupCheck(!state.dedupCheck));
 
 $("openSettings").addEventListener("click", () => {
+  setSettingsTab("general");
   loadSettings().then(() => $("settings").showModal());
 });
 
@@ -970,6 +1071,8 @@ $("saveSettings").addEventListener("click", async (ev) => {
     dedup_check: state.dedupCheck !== false,
     xhs_cookie: $("setXhsCookie").value.trim(),
     weibo_cookie: $("setWeiboCookie")?.value.trim() || "",
+    ig_cookie: $("setIgCookie")?.value.trim() || "",
+    x_cookie: $("setXCookie")?.value.trim() || "",
   };
   const r = await api("/api/settings", payload);
   await api("/api/apply-quality", { high: state.qualityHigh });
@@ -1422,7 +1525,6 @@ function openCreator(c) {
   renderLibAccountsBar();
   $("libMeta").textContent = "正在读取本地作品…";
   $("creatorStats").innerHTML = "";
-  $("libBrowseHome").hidden = !lib.sec_uid && !lib.accounts.length;
   $("libNewest").hidden = !lib.sec_uid && !lib.accounts.length;
   $("libFolder").disabled = !lib.path;
   $("postGrid").innerHTML = "";
@@ -1452,8 +1554,16 @@ function renderLibAccountsBar() {
     const badge = mk("span", `plat-badge is-${pl}`, platformLabel(pl) || "账号");
     const txt = mk("span", "", acc.nickname || acc.uid || acc.sec_uid || "主页");
     chip.append(badge, txt);
-    chip.title = "点击预览或同步该平台账号";
-    chip.addEventListener("click", (ev) => {
+    chip.title = `点击预览 ${platformLabel(pl) || ""} 主页（右键可同步最新作品）`;
+    chip.addEventListener("click", () => {
+      if (!acc.sec_uid) {
+        showToast("还没有记录她的主页链接：去「发现 → + 指定链接下载」贴一次主页链接，就会记住。");
+        return;
+      }
+      openAccountDiscover(acc);
+    });
+    chip.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
       openContextMenu(ev.clientX, ev.clientY, [
         { label: `预览 ${platformLabel(pl) || ""} 主页`, onClick: () => openAccountDiscover(acc) },
         { label: `同步 ${platformLabel(pl) || ""} 最新作品`, onClick: () => jumpParseAccount(acc) },
@@ -1470,6 +1580,10 @@ function openAccountDiscover(acc) {
     openDiscoverUser("xhs", acc.sec_uid.slice(4), acc.nickname, "", acc.url);
   } else if (acc.sec_uid.startsWith("wb_")) {
     openDiscoverUser("weibo", acc.sec_uid.slice(3), acc.nickname, "", acc.url);
+  } else if (acc.sec_uid.startsWith("ig_")) {
+    openDiscoverUser("instagram", acc.sec_uid.slice(3), acc.nickname, "", acc.url);
+  } else if (acc.sec_uid.startsWith("x_")) {
+    openDiscoverUser("x", acc.sec_uid.slice(2), acc.nickname, "", acc.url);
   } else {
     openDiscoverUser("douyin", acc.sec_uid, acc.nickname, "", acc.url);
   }
@@ -1515,7 +1629,6 @@ async function refreshLibrary(force) {
     if (r.sec_uid) lib.sec_uid = r.sec_uid;
     if (r.url) lib.url = r.url;
     $("libFolder").disabled = !lib.path;
-    $("libBrowseHome").hidden = !lib.sec_uid && !lib.accounts.length;
     $("libNewest").hidden = !lib.sec_uid && !lib.accounts.length;
     renderLibAccountsBar();
     renderLibrary();
@@ -1554,11 +1667,14 @@ function renderLibrary() {
   }
 
   const platBar = $("libPlatformFilters");
-  const platCounts = { all: posts.length, douyin: 0, xhs: 0, weibo: 0 };
+  const platCounts = { all: posts.length, douyin: 0, xhs: 0, weibo: 0, instagram: 0, x: 0 };
+  const postPlats = (p) => (Array.isArray(p.platforms) && p.platforms.length ? p.platforms : (p.platform ? [p.platform] : []));
   for (const p of posts) {
-    if (p.platform) platCounts[p.platform] = (platCounts[p.platform] || 0) + 1;
+    for (const pl of postPlats(p)) {
+      if (pl) platCounts[pl] = (platCounts[pl] || 0) + 1;
+    }
   }
-  const activePlats = ["douyin", "xhs", "weibo"].filter((k) => platCounts[k] > 0);
+  const activePlats = ["douyin", "xhs", "weibo", "instagram", "x"].filter((k) => platCounts[k] > 0);
   if (platBar) {
     platBar.hidden = activePlats.length <= 1;
     platBar.querySelectorAll(".tab").forEach((b) => {
@@ -1572,7 +1688,7 @@ function renderLibrary() {
 
   const platScoped = lib.platformFilter === "all"
     ? posts
-    : posts.filter((p) => p.platform === lib.platformFilter);
+    : posts.filter((p) => postPlats(p).includes(lib.platformFilter));
 
   const counts = { all: platScoped.length, 视频: 0, 图集: 0, 实况: 0 };
   for (const p of platScoped) counts[p.type] = (counts[p.type] || 0) + 1;
@@ -1695,8 +1811,17 @@ function postTile(p, opts) {
   const badge = mk("span", "post-badge", p.type);
   badge.dataset.type = p.type;
   cover.append(badge);
-  if (p.platform && platformLabel(p.platform)) {
-    cover.append(mk("span", `post-plat is-${p.platform}`, platformLabel(p.platform)));
+  const plats = (Array.isArray(p.platforms) && p.platforms.length)
+    ? p.platforms.filter((pl) => platformLabel(pl))
+    : (p.platform && platformLabel(p.platform) ? [p.platform] : []);
+  if (plats.length > 1) {
+    const pWrap = mk("div", "post-plat-group");
+    for (const pl of plats) {
+      pWrap.append(mk("span", `post-plat is-${pl}`, platformLabel(pl)));
+    }
+    cover.append(pWrap);
+  } else if (plats.length === 1) {
+    cover.append(mk("span", `post-plat is-${plats[0]}`, platformLabel(plats[0])));
   }
   if (o.creator && p.creator) {
     cover.append(mk("span", "post-owner", p.creator.display_name || p.creator.remark || p.creator.nickname || p.creator.folder || ""));
@@ -2616,27 +2741,6 @@ $("libSort").addEventListener("change", (e) => {
   renderLibrary();
 });
 
-$("libBrowseHome").addEventListener("click", (ev) => {
-  const lib = state.lib;
-  const accs = (lib.accounts || []).filter((a) => a.sec_uid);
-  if (accs.length > 1) {
-    openContextMenu(ev.clientX, ev.clientY, accs.map((a) => ({
-      label: `预览 ${platformLabel(a.platform) || ""}（${a.nickname || a.uid || ""}）`,
-      onClick: () => openAccountDiscover(a),
-    })));
-    return;
-  }
-  if (accs.length === 1) {
-    openAccountDiscover(accs[0]);
-    return;
-  }
-  if (!lib.sec_uid) {
-    showToast("还没有记录她的主页链接：去「发现 → + 指定链接下载」贴一次主页链接，就会记住。");
-    return;
-  }
-  openAccountDiscover({ sec_uid: lib.sec_uid, nickname: lib.nickname, url: lib.url });
-});
-
 $("libRemark")?.addEventListener("click", () => {
   const lib = state.lib;
   if (!lib.sec_uid && !lib.folder && !lib.group) return;
@@ -2828,10 +2932,20 @@ async function runDedupScan() {
       list.append(mk("div", "empty", "太棒了，当前画廊没有发现重复作品。"));
       return;
     }
+    let hasMultiPlat = false;
     for (const grp of groups) {
       const box = mk("div", "dedup-cluster");
       const head = mk("div", "dedup-cluster-head");
       head.append(mk("span", `plat-badge ${grp.level === "confirmed" ? "is-xhs" : "is-weibo"}`, grp.level === "confirmed" ? "视觉确认重复" : "特征高度相似"));
+      const grpPlats = (Array.isArray(grp.platforms) ? grp.platforms : []).filter((pl) => platformLabel(pl));
+      if (grpPlats.length > 1) hasMultiPlat = true;
+      if (grpPlats.length) {
+        const pRow = mk("span", "dedup-cluster-plats");
+        for (const pl of grpPlats) {
+          pRow.append(mk("span", `plat-badge is-${pl}`, platformLabel(pl)));
+        }
+        head.append(pRow);
+      }
       head.append(mk("span", "", grp.reason || ""));
       box.append(head);
 
@@ -2850,6 +2964,16 @@ async function runDedupScan() {
         const titleRow = mk("div", "dedup-item-title", it.title || it.key);
         titleRow.title = it.title || it.key;
         body.append(titleRow);
+        const itPlats = (Array.isArray(it.platforms) && it.platforms.length)
+          ? it.platforms.filter((pl) => platformLabel(pl))
+          : (it.platform && platformLabel(it.platform) ? [it.platform] : []);
+        if (itPlats.length) {
+          const pWrap = mk("div", "dedup-item-plats");
+          for (const pl of itPlats) {
+            pWrap.append(mk("span", `plat-badge is-${pl}`, platformLabel(pl)));
+          }
+          body.append(pWrap);
+        }
         const infoParts = [
           platformLabel(it.platform) || "本地",
           it.date || "",
@@ -2885,6 +3009,10 @@ async function runDedupScan() {
       }
       box.append(itemsGrid);
       list.append(box);
+    }
+    if (hasMultiPlat) {
+      state.gallery.dirty = true;
+      refreshLibrary(true);
     }
   } catch (e) {
     $("dedupDialogMeta").textContent = "扫描失败：" + e.message;
@@ -3001,8 +3129,9 @@ function setView(view) {
   if (openDownloadPanel) $("viewDownload").hidden = false;
   $("viewTools").hidden = view !== "tools";
 
-  if (view === "discover" && !state.discover.loaded && !state.discover.loading) {
-    loadXhsHomefeed(true);
+  if (view === "discover") {
+    syncDiscoverUI();
+    ensureDiscoverActiveLoaded();
   }
 
   if (prevView === "tools" && view !== "tools" && TOOLS[state.tool]?.onLeave) {
@@ -4520,35 +4649,176 @@ function isDiscoverItemVisible(it) {
   return true;
 }
 
-function renderXhsDiscover() {
-  const grid = $("discoverXhsGrid");
-  const raw = state.discover.xhsItems || [];
-  const items = raw.map((it, idx) => ({ it, idx })).filter(({ it }) => isDiscoverItemVisible(it));
-  if (!items.length) {
-    grid.innerHTML = "";
+function formatLikes(v) {
+  if (typeof v === "string" && /[a-zA-Z\u4e00-\u9fa5+]/.test(v)) return v;
+  return fmtCount(v || 0);
+}
+
+const DISCOVER_PLATFORMS = {
+  xhs: {
+    label: "小红书",
+    searchPlaceholder: "搜索小红书博主昵称或关键词…",
+    cookieLabel: "去填小红书 Cookie",
+    supportsFilter: true,
+    refreshLabel: "换一批",
+  },
+  weibo: {
+    label: "微博",
+    searchPlaceholder: "搜索微博博主昵称或关键词…",
+    cookieLabel: "去填微博 Cookie",
+    supportsFilter: false,
+    refreshLabel: "换一批",
+  },
+  instagram: {
+    label: "Instagram",
+    searchPlaceholder: "搜索 Instagram 博主用户名或关键词…",
+    cookieLabel: "去填 INS Cookie",
+    supportsFilter: true,
+    refreshLabel: "换一批",
+  },
+  x: {
+    label: "X",
+    searchPlaceholder: "搜索 X 博主用户名或关键词…",
+    cookieLabel: "去填 X Cookie",
+    supportsFilter: true,
+    refreshLabel: "换一批",
+  },
+  douyin: {
+    label: "抖音",
+    searchPlaceholder: "搜索抖音博主昵称或关键词…",
+    cookieLabel: "去填抖音 Cookie",
+    supportsFilter: false,
+    refreshLabel: "刷新动态",
+  },
+};
+
+function closeDiscoverPopovers() {
+  if ($("discoverSourceMenu")) $("discoverSourceMenu").hidden = true;
+  if ($("discoverSourceBtn")) $("discoverSourceBtn").setAttribute("aria-expanded", "false");
+  if ($("discoverFilterPopover")) $("discoverFilterPopover").hidden = true;
+  if ($("discoverFilterBtn")) $("discoverFilterBtn").setAttribute("aria-expanded", "false");
+}
+
+function syncDiscoverRefreshBtn() {
+  const plat = state.discover.platform;
+  const meta = DISCOVER_PLATFORMS[plat] || DISCOVER_PLATFORMS.xhs;
+  const loadingMap = {
+    xhs: state.discover.loading,
+    weibo: state.discover.wbLoading,
+    instagram: state.discover.igLoading,
+    x: state.discover.xLoading,
+    douyin: state.discover.dyLoading,
+  };
+  if ($("discoverFeedRefreshLabel")) {
+    $("discoverFeedRefreshLabel").textContent = meta.refreshLabel;
+  }
+  if ($("discoverFeedRefresh")) {
+    $("discoverFeedRefresh").disabled = Boolean(loadingMap[plat]);
+  }
+}
+
+function syncDiscoverUI() {
+  const d = state.discover;
+  const plat = DISCOVER_PLATFORMS[d.platform] ? d.platform : "xhs";
+  d.platform = plat;
+  const meta = DISCOVER_PLATFORMS[plat];
+  const userOpen = Boolean($("discoverUserPane") && !$("discoverUserPane").hidden);
+  const searchActive = Boolean(d.search.active);
+
+  if ($("discoverSubbar")) {
+    $("discoverSubbar").hidden = userOpen || searchActive;
+  }
+
+  document.querySelectorAll("#discoverModeTabs [data-dmode]").forEach((b) => {
+    const on = b.dataset.dmode === d.mode;
+    b.classList.toggle("is-on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+
+  if ($("discoverSourceDot")) $("discoverSourceDot").className = `plat-dot is-${plat}`;
+  if ($("discoverSourceLabel")) $("discoverSourceLabel").textContent = meta.label;
+  document.querySelectorAll("#discoverSourceMenu [data-dsource]").forEach((opt) => {
+    const on = opt.dataset.dsource === plat;
+    opt.classList.toggle("is-on", on);
+    opt.setAttribute("aria-selected", on ? "true" : "false");
+  });
+
+  const searchInput = $("discoverUserSearchInput");
+  if (searchInput) {
+    searchInput.placeholder = "全平台搜索博主昵称或关键词…";
+    if ($("discoverSearchClear")) {
+      $("discoverSearchClear").hidden = !searchActive && !searchInput.value.trim();
+    }
+  }
+
+  const isFollowing = d.mode === "following";
+  if ($("discoverCatsWrap")) $("discoverCatsWrap").hidden = isFollowing;
+  if ($("discoverFollowTools")) $("discoverFollowTools").hidden = !isFollowing;
+  if ($("discoverFeedActions")) $("discoverFeedActions").hidden = isFollowing;
+  if ($("discoverFollowActions")) $("discoverFollowActions").hidden = !isFollowing;
+
+  const catIds = {
+    xhs: "discoverXhsCats",
+    weibo: "discoverWbCats",
+    instagram: "discoverIgCats",
+    x: "discoverXCats",
+    douyin: "discoverDyCats",
+  };
+  for (const [k, id] of Object.entries(catIds)) {
+    if ($(id)) $(id).hidden = k !== plat;
+  }
+
+  if ($("discoverFilterWrap")) {
+    $("discoverFilterWrap").hidden = !meta.supportsFilter;
+    if (!meta.supportsFilter && $("discoverFilterPopover")) {
+      $("discoverFilterPopover").hidden = true;
+      $("discoverFilterBtn")?.setAttribute("aria-expanded", "false");
+    }
+  }
+  if ($("discoverFilterDot")) {
+    $("discoverFilterDot").hidden = !(d.filterIrrelevant || (d.blockWords || "").trim());
+  }
+
+  if ($("discoverFollowCookieBtn")) {
+    $("discoverFollowCookieBtn").textContent = meta.cookieLabel;
+  }
+
+  if ($("discoverXhsPane")) $("discoverXhsPane").hidden = userOpen || searchActive || isFollowing || plat !== "xhs";
+  if ($("discoverWbPane")) $("discoverWbPane").hidden = userOpen || searchActive || isFollowing || plat !== "weibo";
+  if ($("discoverIgPane")) $("discoverIgPane").hidden = userOpen || searchActive || isFollowing || plat !== "instagram";
+  if ($("discoverXPane")) $("discoverXPane").hidden = userOpen || searchActive || isFollowing || plat !== "x";
+  if ($("discoverDyPane")) $("discoverDyPane").hidden = userOpen || searchActive || isFollowing || plat !== "douyin";
+  if ($("discoverFollowingPane")) $("discoverFollowingPane").hidden = userOpen || searchActive || !isFollowing;
+  if ($("discoverSearchPane")) $("discoverSearchPane").hidden = userOpen || !searchActive;
+
+  syncDiscoverRefreshBtn();
+}
+
+function ensureDiscoverActiveLoaded() {
+  const d = state.discover;
+  if (d.search.active || ($("discoverUserPane") && !$("discoverUserPane").hidden)) return;
+  if (d.mode === "following") {
+    const bucket = d.follow[d.followSource];
+    if (bucket && !bucket.loaded && !bucket.loading) {
+      loadDiscoverFollowing(true);
+    }
     return;
   }
-  grid.innerHTML = items.map(({ it, idx }) => `
-    <article class="discover-card">
-      <div class="discover-cover-wrap">
-        <img class="discover-cover" src="${escapeHtml(proxyImg(it.cover))}" loading="lazy" alt="">
-        <button class="discover-dismiss" data-dxhs-hide="${idx}" type="button" title="不看这条" aria-label="不看这条"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-        <span class="discover-badge">${escapeHtml(it.type || "图文")}</span>
-      </div>
-      <div class="discover-body">
-        <h3 class="discover-title">${escapeHtml(it.title || "无标题")}</h3>
-        <div class="discover-author">
-          ${it.avatar ? `<img class="discover-avatar" src="${escapeHtml(proxyImg(it.avatar))}" loading="lazy" alt="">` : ""}
-          <span class="discover-nick">${escapeHtml(it.nickname || "小红书用户")}</span>
-          <span class="discover-likes"><svg class="discover-like-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 13.5S2.2 9.9 2.2 5.7A3.2 3.2 0 0 1 8 3.8a3.2 3.2 0 0 1 5.8 1.9c0 4.2-5.8 7.8-5.8 7.8z"/></svg>${escapeHtml(it.liked_count || "0")}</span>
-        </div>
-        <div class="discover-actions">
-          <button class="mini" data-dxhs-user="${idx}" type="button">看Ta主页</button>
-          <button class="mini" data-dxhs-note="${idx}" type="button">预览图文</button>
-        </div>
-      </div>
-    </article>
-  `).join("");
+  if (d.platform === "xhs" && !d.loaded && !d.loading) {
+    loadXhsHomefeed(true);
+  } else if (d.platform === "weibo" && !d.wbLoaded && !d.wbLoading) {
+    loadWeiboDiscoverFeed(true);
+  } else if (d.platform === "instagram" && !d.igLoaded && !d.igLoading) {
+    loadIgDiscoverFeed(true);
+  } else if (d.platform === "x" && !d.xLoaded && !d.xLoading) {
+    loadXDiscoverFeed(true);
+  } else if (d.platform === "douyin" && !d.dyLoaded && !d.dyLoading) {
+    loadDouyinBeautyFeed(true);
+  }
+}
+
+function renderXhsDiscover() {
+  renderDiscoverMediaGrid("discoverXhsGrid", state.discover.xhsItems, "dxhs", "小红书用户", true);
 }
 
 async function loadXhsHomefeed(reset) {
@@ -4561,7 +4831,7 @@ async function loadXhsHomefeed(reset) {
     renderXhsDiscover();
   }
   showDiscoverXhsHint("正在加载小红书主页推荐…", false);
-  $("discoverXhsRefresh").disabled = true;
+  syncDiscoverRefreshBtn();
   $("discoverXhsMore").hidden = true;
   try {
     const qs = new URLSearchParams({
@@ -4593,19 +4863,29 @@ async function loadXhsHomefeed(reset) {
     showDiscoverXhsHint("加载失败：" + e.message, true);
   } finally {
     state.discover.loading = false;
-    $("discoverXhsRefresh").disabled = false;
+    syncDiscoverRefreshBtn();
   }
 }
 
-function openWeiboCookieSettings() {
+function openPlatformCookieSettings(plat) {
+  setSettingsTab("cookies");
   loadSettings().then(() => {
     $("settings").showModal();
-    setTimeout(() => $("setWeiboCookie")?.focus(), 40);
+    const targetId = plat === "instagram"
+      ? "setIgCookie"
+      : (plat === "x" ? "setXCookie" : (plat === "xhs" ? "setXhsCookie" : "setWeiboCookie"));
+    setTimeout(() => $(targetId)?.focus(), 40);
   });
 }
 
-$("discoverWbCookieBtn")?.addEventListener("click", openWeiboCookieSettings);
-$("discoverFollowCookieBtn")?.addEventListener("click", openWeiboCookieSettings);
+function openWeiboCookieSettings() {
+  openPlatformCookieSettings("weibo");
+}
+
+$("discoverWbCookieBtn")?.addEventListener("click", () => openPlatformCookieSettings("weibo"));
+$("discoverIgCookieBtn")?.addEventListener("click", () => openPlatformCookieSettings("instagram"));
+$("discoverXCookieBtn")?.addEventListener("click", () => openPlatformCookieSettings("x"));
+$("discoverFollowCookieBtn")?.addEventListener("click", () => openPlatformCookieSettings(state.discover.followSource));
 
 function showDiscoverWbHint(msg, isError, needCookie) {
   const el = $("discoverWbHint");
@@ -4616,35 +4896,7 @@ function showDiscoverWbHint(msg, isError, needCookie) {
 }
 
 function renderWbDiscover() {
-  const grid = $("discoverWbGrid");
-  if (!grid) return;
-  const raw = state.discover.wbItems || [];
-  const items = raw.map((it, idx) => ({ it, idx })).filter(({ it }) => !state.discover.hiddenIds.has(it.id));
-  if (!items.length) {
-    grid.innerHTML = "";
-    return;
-  }
-  grid.innerHTML = items.map(({ it, idx }) => `
-    <article class="discover-card">
-      <div class="discover-cover-wrap">
-        <img class="discover-cover" src="${escapeHtml(proxyImg(it.cover))}" loading="lazy" alt="">
-        <button class="discover-dismiss" data-dwb-hide="${idx}" type="button" title="不看这条" aria-label="不看这条"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-        <span class="discover-badge">${escapeHtml(it.type || "图文")}</span>
-      </div>
-      <div class="discover-body">
-        <h3 class="discover-title">${escapeHtml(it.title || it.desc || "无标题")}</h3>
-        <div class="discover-author">
-          ${it.avatar ? `<img class="discover-avatar" src="${escapeHtml(proxyImg(it.avatar))}" loading="lazy" alt="">` : ""}
-          <span class="discover-nick">${escapeHtml(it.nickname || "微博博主")}</span>
-          <span class="discover-likes"><svg class="discover-like-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 13.5S2.2 9.9 2.2 5.7A3.2 3.2 0 0 1 8 3.8a3.2 3.2 0 0 1 5.8 1.9c0 4.2-5.8 7.8-5.8 7.8z"/></svg>${escapeHtml(fmtCount(it.liked_count || 0))}</span>
-        </div>
-        <div class="discover-actions">
-          <button class="mini" data-dwb-user="${idx}" type="button">看Ta主页</button>
-          <button class="mini" data-dwb-note="${idx}" type="button">预览作品</button>
-        </div>
-      </div>
-    </article>
-  `).join("");
+  renderDiscoverMediaGrid("discoverWbGrid", state.discover.wbItems, "dwb", "微博博主", false);
 }
 
 async function loadWeiboDiscoverFeed(reset) {
@@ -4656,7 +4908,7 @@ async function loadWeiboDiscoverFeed(reset) {
     renderWbDiscover();
   }
   showDiscoverWbHint("正在加载微博发现内容…", false, false);
-  if ($("discoverWbRefresh")) $("discoverWbRefresh").disabled = true;
+  syncDiscoverRefreshBtn();
   if ($("discoverWbMore")) $("discoverWbMore").hidden = true;
   try {
     const qs = new URLSearchParams({
@@ -4686,7 +4938,140 @@ async function loadWeiboDiscoverFeed(reset) {
     showDiscoverWbHint("加载失败：" + e.message, true, false);
   } finally {
     state.discover.wbLoading = false;
-    if ($("discoverWbRefresh")) $("discoverWbRefresh").disabled = false;
+    syncDiscoverRefreshBtn();
+  }
+}
+
+function showDiscoverPlatHint(hintId, btnId, msg, isError, needCookie) {
+  const el = $(hintId);
+  if (el) {
+    el.hidden = !msg;
+    el.textContent = msg || "";
+    el.className = isError ? "hint is-error" : "hint";
+  }
+  if (btnId && $(btnId)) $(btnId).hidden = !needCookie;
+}
+
+function renderDiscoverMediaGrid(gridId, rawItems, prefix, fallbackAuthor, applyFilter) {
+  const grid = $(gridId);
+  if (!grid) return;
+  const items = (rawItems || [])
+    .map((it, idx) => ({ it, idx }))
+    .filter(({ it }) => (applyFilter ? isDiscoverItemVisible(it) : (it && it.id && !state.discover.hiddenIds.has(it.id))));
+  if (!items.length) {
+    grid.innerHTML = "";
+    return;
+  }
+  grid.innerHTML = items.map(({ it, idx }) => `
+    <article class="discover-card">
+      <div class="discover-cover-wrap" data-${prefix}-note="${idx}">
+        <img class="discover-cover" src="${escapeHtml(proxyImg(it.cover))}" loading="lazy" alt="">
+        <button class="discover-dismiss" data-${prefix}-hide="${idx}" type="button" title="不看这条" aria-label="不看这条"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+        <span class="discover-badge">${escapeHtml(it.type || "图文")}</span>
+      </div>
+      <div class="discover-body">
+        <h3 class="discover-title" data-${prefix}-note="${idx}">${escapeHtml(it.title || it.desc || "无标题")}</h3>
+        <div class="discover-author">
+          <button class="discover-author-btn" data-${prefix}-user="${idx}" type="button" title="查看博主主页">
+            ${it.avatar ? `<img class="discover-avatar" src="${escapeHtml(proxyImg(it.avatar))}" loading="lazy" alt="">` : ""}
+            <span class="discover-nick">${escapeHtml(it.nickname || fallbackAuthor)}</span>
+          </button>
+          <span class="discover-likes"><svg class="discover-like-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 13.5S2.2 9.9 2.2 5.7A3.2 3.2 0 0 1 8 3.8a3.2 3.2 0 0 1 5.8 1.9c0 4.2-5.8 7.8-5.8 7.8z"/></svg>${escapeHtml(formatLikes(it.liked_count))}</span>
+        </div>
+      </div>
+    </article>
+  `).join("");
+}
+
+function renderIgDiscover() {
+  renderDiscoverMediaGrid("discoverIgGrid", state.discover.igItems, "dig", "Instagram博主", true);
+}
+
+async function loadIgDiscoverFeed(reset) {
+  if (state.discover.igLoading) return;
+  state.discover.igLoading = true;
+  if (reset) {
+    state.discover.igCursor = "";
+    state.discover.igItems = [];
+    renderIgDiscover();
+  }
+  showDiscoverPlatHint("discoverIgHint", "discoverIgCookieBtn", "正在加载 Instagram 发现内容…", false, false);
+  syncDiscoverRefreshBtn();
+  if ($("discoverIgMore")) $("discoverIgMore").hidden = true;
+  try {
+    const qs = new URLSearchParams({
+      category: state.discover.igCategory || "explore",
+      cursor: state.discover.igCursor || "",
+    });
+    const r = await api(`/api/discover/ig/feed?${qs.toString()}`);
+    if (!r.ok) {
+      showDiscoverPlatHint("discoverIgHint", "discoverIgCookieBtn", r.message || "获取 Instagram 发现失败", true, Boolean(r.need_cookie));
+      return;
+    }
+    state.discover.igLoaded = true;
+    const incoming = r.items || [];
+    const seen = new Set(state.discover.igItems.map((x) => x.id));
+    for (const it of incoming) {
+      if (it.id && !seen.has(it.id)) {
+        seen.add(it.id);
+        state.discover.igItems.push(it);
+      }
+    }
+    state.discover.igCursor = r.cursor || "";
+    showDiscoverPlatHint("discoverIgHint", "discoverIgCookieBtn", state.discover.igItems.length ? "" : (r.message || "这一栏暂时没有可显示的 Instagram 作品"), false, false);
+    renderIgDiscover();
+    if ($("discoverIgMore")) $("discoverIgMore").hidden = !r.has_more;
+  } catch (e) {
+    showDiscoverPlatHint("discoverIgHint", "discoverIgCookieBtn", "加载失败：" + e.message, true, false);
+  } finally {
+    state.discover.igLoading = false;
+    syncDiscoverRefreshBtn();
+  }
+}
+
+function renderXDiscover() {
+  renderDiscoverMediaGrid("discoverXGrid", state.discover.xItems, "dx", "X博主", true);
+}
+
+async function loadXDiscoverFeed(reset) {
+  if (state.discover.xLoading) return;
+  state.discover.xLoading = true;
+  if (reset) {
+    state.discover.xCursor = "";
+    state.discover.xItems = [];
+    renderXDiscover();
+  }
+  showDiscoverPlatHint("discoverXHint", "discoverXCookieBtn", "正在加载 X 发现内容…", false, false);
+  syncDiscoverRefreshBtn();
+  if ($("discoverXMore")) $("discoverXMore").hidden = true;
+  try {
+    const qs = new URLSearchParams({
+      category: state.discover.xCategory || "for_you",
+      cursor: state.discover.xCursor || "",
+    });
+    const r = await api(`/api/discover/x/feed?${qs.toString()}`);
+    if (!r.ok) {
+      showDiscoverPlatHint("discoverXHint", "discoverXCookieBtn", r.message || "获取 X 发现失败", true, Boolean(r.need_cookie));
+      return;
+    }
+    state.discover.xLoaded = true;
+    const incoming = r.items || [];
+    const seen = new Set(state.discover.xItems.map((x) => x.id));
+    for (const it of incoming) {
+      if (it.id && !seen.has(it.id)) {
+        seen.add(it.id);
+        state.discover.xItems.push(it);
+      }
+    }
+    state.discover.xCursor = r.cursor || "";
+    showDiscoverPlatHint("discoverXHint", "discoverXCookieBtn", state.discover.xItems.length ? "" : (r.message || "这一栏暂时没有含图片/视频的推文"), false, false);
+    renderXDiscover();
+    if ($("discoverXMore")) $("discoverXMore").hidden = !r.has_more;
+  } catch (e) {
+    showDiscoverPlatHint("discoverXHint", "discoverXCookieBtn", "加载失败：" + e.message, true, false);
+  } finally {
+    state.discover.xLoading = false;
+    syncDiscoverRefreshBtn();
   }
 }
 
@@ -4698,34 +5083,7 @@ function showDiscoverDyHint(msg, isError) {
 }
 
 function renderDyDiscover() {
-  const grid = $("discoverDyGrid");
-  const raw = state.discover.dyItems || [];
-  const items = raw.map((it, idx) => ({ it, idx })).filter(({ it }) => !state.discover.hiddenIds.has(it.id));
-  if (!items.length) {
-    grid.innerHTML = "";
-    return;
-  }
-  grid.innerHTML = items.map(({ it, idx }) => `
-    <article class="discover-card">
-      <div class="discover-cover-wrap">
-        <img class="discover-cover" src="${escapeHtml(proxyImg(it.cover))}" loading="lazy" alt="">
-        <button class="discover-dismiss" data-ddy-hide="${idx}" type="button" title="不看这条" aria-label="不看这条"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-        <span class="discover-badge">${escapeHtml(it.type || "视频")}</span>
-      </div>
-      <div class="discover-body">
-        <h3 class="discover-title">${escapeHtml(it.title || it.desc || "无标题")}</h3>
-        <div class="discover-author">
-          ${it.avatar ? `<img class="discover-avatar" src="${escapeHtml(proxyImg(it.avatar))}" loading="lazy" alt="">` : ""}
-          <span class="discover-nick">${escapeHtml(it.nickname || "抖音博主")}</span>
-          <span class="discover-likes"><svg class="discover-like-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 13.5S2.2 9.9 2.2 5.7A3.2 3.2 0 0 1 8 3.8a3.2 3.2 0 0 1 5.8 1.9c0 4.2-5.8 7.8-5.8 7.8z"/></svg>${escapeHtml(fmtCount(it.liked_count || 0))}</span>
-        </div>
-        <div class="discover-actions">
-          <button class="mini" data-ddy-user="${idx}" type="button">看Ta主页</button>
-          <button class="mini" data-ddy-note="${idx}" type="button">预览作品</button>
-        </div>
-      </div>
-    </article>
-  `).join("");
+  renderDiscoverMediaGrid("discoverDyGrid", state.discover.dyItems, "ddy", "抖音博主", false);
 }
 
 async function loadDouyinBeautyFeed(reset) {
@@ -4738,7 +5096,7 @@ async function loadDouyinBeautyFeed(reset) {
     renderDyDiscover();
   }
   showDiscoverDyHint("正在加载抖音关注动态…", false);
-  $("discoverDyRefresh").disabled = true;
+  syncDiscoverRefreshBtn();
   $("discoverDyMore").hidden = true;
   try {
     const qs = new URLSearchParams({
@@ -4768,37 +5126,115 @@ async function loadDouyinBeautyFeed(reset) {
     showDiscoverDyHint("加载失败：" + e.message, true);
   } finally {
     state.discover.dyLoading = false;
-    $("discoverDyRefresh").disabled = false;
+    syncDiscoverRefreshBtn();
   }
 }
 
-document.querySelectorAll("#discoverPlatformTabs [data-dplat]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const plat = btn.dataset.dplat;
-    state.discover.platform = plat;
-    $("discoverUserPane").hidden = true;
-    document.querySelectorAll("#discoverPlatformTabs [data-dplat]").forEach((b) => {
-      const on = b.dataset.dplat === plat;
-      b.classList.toggle("is-on", on);
-      b.setAttribute("aria-selected", on ? "true" : "false");
-    });
-    $("discoverXhsPane").hidden = plat !== "xhs";
-    if ($("discoverWbPane")) $("discoverWbPane").hidden = plat !== "weibo";
-    $("discoverDyPane").hidden = plat !== "douyin";
-    $("discoverFollowingPane").hidden = plat !== "following";
-    if (plat === "xhs" && !state.discover.loaded && !state.discover.loading) {
-      loadXhsHomefeed(true);
-    } else if (plat === "weibo" && !state.discover.wbLoaded && !state.discover.wbLoading) {
-      loadWeiboDiscoverFeed(true);
-    } else if (plat === "douyin" && !state.discover.dyLoaded && !state.discover.dyLoading) {
-      loadDouyinBeautyFeed(true);
-    } else if (plat === "following") {
-      const bucket = state.discover.follow[state.discover.followSource];
-      if (!bucket.loaded && !bucket.loading) {
-        loadDiscoverFollowing(true);
-      }
+function setDiscoverMode(mode) {
+  if (mode !== "feed" && mode !== "following") return;
+  closeDiscoverPopovers();
+  discoverBrowse.stopAll = true;
+  if ($("discoverUserPane")) $("discoverUserPane").hidden = true;
+  state.discover.search.active = false;
+  state.discover.mode = mode;
+  if (mode === "following") {
+    state.discover.followSource = state.discover.platform;
+  }
+  syncDiscoverUI();
+  if (mode === "following") {
+    const bucket = state.discover.follow[state.discover.followSource];
+    renderDiscoverFollowing();
+    if ($("discoverFollowMore")) $("discoverFollowMore").hidden = !bucket.hasMore;
+    showDiscoverFollowHint("", false, false);
+    if (!bucket.loaded && !bucket.loading) {
+      loadDiscoverFollowing(true);
+    } else if (!bucket.items.length) {
+      const label = DISCOVER_PLATFORMS[state.discover.followSource]?.label || "当前";
+      showDiscoverFollowHint(`当前${label}账号暂无关注博主`, false, false);
     }
-  });
+  } else {
+    ensureDiscoverActiveLoaded();
+  }
+}
+
+function setDiscoverPlatform(plat) {
+  if (!DISCOVER_PLATFORMS[plat]) return;
+  closeDiscoverPopovers();
+  discoverBrowse.stopAll = true;
+  if ($("discoverUserPane")) $("discoverUserPane").hidden = true;
+  state.discover.platform = plat;
+  state.discover.followSource = plat;
+  if (!state.discover.search.active) {
+    state.discover.search.platform = plat;
+  }
+  syncDiscoverUI();
+  if (state.discover.mode === "following") {
+    const bucket = state.discover.follow[plat];
+    renderDiscoverFollowing();
+    if ($("discoverFollowMore")) $("discoverFollowMore").hidden = !bucket.hasMore;
+    showDiscoverFollowHint("", false, false);
+    if (!bucket.loaded && !bucket.loading) {
+      loadDiscoverFollowing(true);
+    } else if (!bucket.items.length) {
+      showDiscoverFollowHint(`当前${DISCOVER_PLATFORMS[plat].label}账号暂无关注博主`, false, false);
+    }
+  } else {
+    ensureDiscoverActiveLoaded();
+  }
+}
+
+document.querySelectorAll("#discoverModeTabs [data-dmode]").forEach((btn) => {
+  btn.addEventListener("click", () => setDiscoverMode(btn.dataset.dmode));
+});
+
+$("discoverSourceBtn")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const menu = $("discoverSourceMenu");
+  if (!menu) return;
+  const nextOpen = menu.hidden;
+  closeDiscoverPopovers();
+  menu.hidden = !nextOpen;
+  $("discoverSourceBtn")?.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+});
+
+document.querySelectorAll("#discoverSourceMenu [data-dsource]").forEach((btn) => {
+  btn.addEventListener("click", () => setDiscoverPlatform(btn.dataset.dsource));
+});
+
+$("discoverFilterBtn")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const pop = $("discoverFilterPopover");
+  if (!pop) return;
+  const nextOpen = pop.hidden;
+  closeDiscoverPopovers();
+  pop.hidden = !nextOpen;
+  $("discoverFilterBtn")?.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+});
+
+$("discoverSourceMenu")?.addEventListener("click", (e) => e.stopPropagation());
+$("discoverFilterPopover")?.addEventListener("click", (e) => e.stopPropagation());
+
+document.addEventListener("click", () => closeDiscoverPopovers());
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeDiscoverPopovers();
+});
+
+document.querySelectorAll(".discover-cats-scroll").forEach((el) => {
+  el.addEventListener("wheel", (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
+      el.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
+});
+
+$("discoverFeedRefresh")?.addEventListener("click", () => {
+  const plat = state.discover.platform;
+  if (plat === "xhs") loadXhsHomefeed(true);
+  else if (plat === "weibo") loadWeiboDiscoverFeed(true);
+  else if (plat === "instagram") loadIgDiscoverFeed(true);
+  else if (plat === "x") loadXDiscoverFeed(true);
+  else if (plat === "douyin") loadDouyinBeautyFeed(true);
 });
 
 function showDiscoverFollowHint(msg, isError, needCookie) {
@@ -4828,7 +5264,7 @@ function renderDiscoverFollowing() {
     const metaParts = [];
     if (it.fans > 0) metaParts.push(`粉丝 ${fmtCount(it.fans)}`);
     if (it.aweme_count > 0) metaParts.push(`作品 ${fmtCount(it.aweme_count)}`);
-    if (!metaParts.length) metaParts.push(src === "xhs" ? "小红书博主" : (src === "weibo" ? "微博博主" : "抖音博主"));
+    if (!metaParts.length) metaParts.push(`${DISCOVER_PLATFORMS[src]?.label || "平台"}博主`);
     return `
       <article class="discover-follow-card">
         <div class="discover-follow-head">
@@ -4863,7 +5299,7 @@ async function loadDiscoverFollowing(reset) {
     bucket.hasMore = false;
     renderDiscoverFollowing();
   }
-  const srcName = src === "xhs" ? "小红书" : (src === "weibo" ? "微博" : "抖音");
+  const srcName = DISCOVER_PLATFORMS[src]?.label || "平台";
   showDiscoverFollowHint(`正在加载${srcName}关注的博主…`, false, false);
   $("discoverFollowRefresh").disabled = true;
   $("discoverFollowMore").hidden = true;
@@ -4873,6 +5309,10 @@ async function loadDiscoverFollowing(reset) {
       url = `/api/discover/xhs/following?cursor=${encodeURIComponent(bucket.cursor)}`;
     } else if (src === "weibo") {
       url = `/api/discover/weibo/following?page=${encodeURIComponent(String(bucket.page || 1))}`;
+    } else if (src === "instagram") {
+      url = `/api/discover/ig/following?cursor=${encodeURIComponent(bucket.cursor)}`;
+    } else if (src === "x") {
+      url = `/api/discover/x/following?cursor=${encodeURIComponent(bucket.cursor)}`;
     } else {
       url = `/api/discover/douyin/following?offset=${encodeURIComponent(String(bucket.offset))}`;
     }
@@ -4890,7 +5330,7 @@ async function loadDiscoverFollowing(reset) {
         bucket.items.push(it);
       }
     }
-    if (src === "xhs") bucket.cursor = r.cursor || "";
+    if (src === "xhs" || src === "instagram" || src === "x") bucket.cursor = r.cursor || "";
     else if (src === "weibo") bucket.page = Number(r.page || bucket.page || 1) + 1;
     else bucket.offset = Number(r.offset || bucket.items.length);
     bucket.hasMore = Boolean(r.has_more);
@@ -4909,26 +5349,6 @@ async function loadDiscoverFollowing(reset) {
   }
 }
 
-document.querySelectorAll("#discoverFollowSourceTabs .tab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const src = btn.dataset.fsrc;
-    state.discover.followSource = src;
-    document.querySelectorAll("#discoverFollowSourceTabs .tab").forEach((b) => {
-      b.classList.toggle("is-on", b === btn);
-    });
-    const bucket = state.discover.follow[src];
-    renderDiscoverFollowing();
-    $("discoverFollowMore").hidden = !bucket.hasMore;
-    showDiscoverFollowHint("", false, false);
-    if (!bucket.loaded && !bucket.loading) {
-      loadDiscoverFollowing(true);
-    } else if (!bucket.items.length) {
-      const srcName = src === "xhs" ? "小红书" : (src === "weibo" ? "微博" : "抖音");
-      showDiscoverFollowHint(`当前${srcName}账号暂无关注博主`, false, false);
-    }
-  });
-});
-
 $("discoverFollowRefresh").addEventListener("click", () => loadDiscoverFollowing(true));
 $("discoverFollowMore").addEventListener("click", () => loadDiscoverFollowing(false));
 $("discoverFollowSearch").addEventListener("input", () => {
@@ -4942,7 +5362,7 @@ $("discoverFollowGrid").addEventListener("click", (e) => {
     const bucket = state.discover.follow[state.discover.followSource];
     const it = bucket.items[Number(uBtn.dataset.dfollowUser)];
     if (it && it.id) {
-      openDiscoverUser(it.platform, it.id, it.nickname, it.avatar, it.user_url);
+      openDiscoverUser(it.platform, it.id, it.nickname, it.avatar, it.user_url, it.followed);
     }
     return;
   }
@@ -4956,147 +5376,371 @@ $("discoverFollowGrid").addEventListener("click", (e) => {
   }
 });
 
-document.querySelectorAll("#discoverWbCats .tab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    state.discover.wbCategory = btn.dataset.wbcat || "beauty";
-    document.querySelectorAll("#discoverWbCats .tab").forEach((b) => {
-      b.classList.toggle("is-on", b === btn);
+async function toggleDiscoverUserFollow(platform, id, btn, itemObj) {
+  if (!platform || !id || (platform !== "xhs" && platform !== "weibo" && platform !== "instagram" && platform !== "x")) {
+    showToast("该平台暂不支持网页端直接关注");
+    return;
+  }
+  const currentlyFollowed = Boolean(itemObj ? itemObj.followed : btn?.dataset.followed === "1");
+  const nextFollow = !currentlyFollowed;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api("/api/discover/user/follow", {
+      method: "POST",
+      body: JSON.stringify({ platform, id, follow: nextFollow }),
     });
-    loadWeiboDiscoverFeed(true);
+    if (!r.ok) {
+      showToast(r.message || "操作失败");
+      return;
+    }
+    const followed = Boolean(r.followed);
+    if (itemObj) itemObj.followed = followed;
+    if (btn) {
+      btn.dataset.followed = followed ? "1" : "0";
+      btn.textContent = followed ? "已关注" : "关注";
+      btn.classList.toggle("is-on", followed);
+    }
+    showToast(followed ? "已关注" : "已取消关注");
+  } catch (e) {
+    showToast("操作失败：" + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function showDiscoverSearchHint(msg, isError, needCookie) {
+  const el = $("discoverSearchHint");
+  if (!el) return;
+  el.hidden = !msg;
+  el.textContent = msg || "";
+  el.className = isError ? "hint is-error" : "hint";
+  if ($("discoverSearchCookieBtn")) $("discoverSearchCookieBtn").hidden = !needCookie;
+}
+
+function renderDiscoverSearchUsers() {
+  const s = state.discover.search;
+  const grid = $("discoverSearchGrid");
+  if (!grid) return;
+  if (!s.items.length) {
+    grid.innerHTML = "";
+    return;
+  }
+  grid.innerHTML = s.items.map((it, idx) => {
+    const platLabel = platformLabel(it.platform) || DISCOVER_PLATFORMS[it.platform]?.label || "平台";
+    const metaParts = [];
+    const fansStr = formatLikes(it.fans);
+    if (fansStr && fansStr !== "0") metaParts.push(`粉丝 ${fansStr}`);
+    if (!metaParts.length) metaParts.push(`${platLabel}博主`);
+    const canFollow = it.platform === "xhs" || it.platform === "weibo" || it.platform === "instagram" || it.platform === "x";
+    return `
+      <article class="discover-follow-card">
+        <div class="discover-follow-head">
+          ${it.avatar
+            ? `<img class="discover-follow-avatar" src="${escapeHtml(proxyImg(it.avatar))}" loading="lazy" alt="">`
+            : `<div class="discover-follow-avatar is-empty">${escapeHtml((it.nickname || "?").slice(0, 1))}</div>`}
+          <div class="discover-follow-id">
+            <div class="discover-search-name-row">
+              <h3 class="discover-follow-name">${escapeHtml(it.nickname || "未命名博主")}</h3>
+              <span class="plat-badge is-${escapeHtml(it.platform || "xhs")}">${escapeHtml(platLabel)}</span>
+            </div>
+            <div class="discover-follow-meta">${escapeHtml(metaParts.join(" · "))}</div>
+          </div>
+        </div>
+        <p class="discover-follow-desc">${escapeHtml(it.desc || "暂无简介")}</p>
+        <div class="discover-actions">
+          <button class="mini" data-dsearch-user="${idx}" type="button">看Ta主页</button>
+          ${canFollow
+            ? `<button class="mini ${it.followed ? "is-on" : ""}" data-dsearch-follow="${idx}" data-followed="${it.followed ? "1" : "0"}" type="button">${it.followed ? "已关注" : "关注"}</button>`
+            : ""}
+          <button class="mini" data-dsearch-parse="${idx}" type="button">整页解析</button>
+        </div>
+      </article>
+    `;
+  }).join("");
+}
+
+function syncDiscoverSearchPlatTabs() {
+  const s = state.discover.search;
+  const cur = s.platform || "all";
+  const all = s.allItems || [];
+  const counts = { all: all.length, xhs: 0, weibo: 0, instagram: 0, x: 0, douyin: 0 };
+  for (const it of all) {
+    if (it.platform) counts[it.platform] = (counts[it.platform] || 0) + 1;
+  }
+  const baseNames = { all: "全部", xhs: "小红书", weibo: "微博", instagram: "Instagram", x: "X", douyin: "抖音" };
+  document.querySelectorAll("#discoverSearchPlatTabs .tab").forEach((b) => {
+    const sp = b.dataset.splat;
+    const on = sp === cur;
+    b.classList.toggle("is-on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    const dot = b.querySelector(".plat-dot");
+    const dotHtml = dot ? dot.outerHTML : "";
+    const n = counts[sp] || 0;
+    const label = all.length && n > 0 ? `${baseNames[sp] || sp} ${n}` : (baseNames[sp] || sp);
+    b.innerHTML = `${dotHtml}${escapeHtml(label)}`;
+  });
+}
+
+function exitDiscoverSearch(clearInput) {
+  state.discover.search.active = false;
+  if (clearInput && $("discoverUserSearchInput")) {
+    $("discoverUserSearchInput").value = "";
+  }
+  syncDiscoverUI();
+  ensureDiscoverActiveLoaded();
+}
+
+async function runDiscoverUserSearch(reset, targetPlat) {
+  const s = state.discover.search;
+  if (s.loading) return;
+  const kw = ($("discoverUserSearchInput")?.value || s.q || "").trim();
+  if (!kw) {
+    showToast("请输入要搜索的博主昵称或关键词");
+    $("discoverUserSearchInput")?.focus();
+    return;
+  }
+  closeDiscoverPopovers();
+  discoverBrowse.stopAll = true;
+  if ($("discoverUserPane")) $("discoverUserPane").hidden = true;
+  if (reset) {
+    s.platform = targetPlat || "all";
+  }
+  s.active = true;
+  s.q = kw;
+  s.loading = true;
+  if (reset) {
+    s.items = [];
+    if (s.platform === "all") {
+      s.allItems = [];
+      s.platformStatus = {};
+    }
+    s.page = 1;
+    s.hasMore = false;
+    renderDiscoverSearchUsers();
+  }
+  if ($("discoverSearchSummary")) {
+    $("discoverSearchSummary").textContent = `搜索「${kw}」`;
+  }
+  syncDiscoverSearchPlatTabs();
+  syncDiscoverUI();
+  const btn = $("discoverUserSearchBtn");
+  if (btn) btn.disabled = true;
+  if ($("discoverSearchMore")) $("discoverSearchMore").hidden = true;
+  const scopeLabel = s.platform === "all" ? "全平台" : (DISCOVER_PLATFORMS[s.platform]?.label || "");
+  showDiscoverSearchHint(`正在${scopeLabel}搜索「${kw}」…`, false, false);
+  try {
+    const r = await api(`/api/discover/users/search?platform=${encodeURIComponent(s.platform)}&q=${encodeURIComponent(kw)}&page=${encodeURIComponent(String(s.page))}`);
+    if (!r.ok) {
+      showDiscoverSearchHint(r.message || "搜索失败", true, Boolean(r.need_cookie));
+      return;
+    }
+    const incoming = r.items || [];
+    const seen = new Set(s.items.map((x) => `${x.platform}:${x.id}`));
+    for (const it of incoming) {
+      const k = `${it.platform}:${it.id}`;
+      if (it.id && !seen.has(k)) {
+        seen.add(k);
+        s.items.push(it);
+      }
+    }
+    if (s.platform === "all") {
+      s.allItems = [...s.items];
+      s.platformStatus = r.platform_status || {};
+    }
+    s.page += 1;
+    s.hasMore = Boolean(r.has_more);
+    syncDiscoverSearchPlatTabs();
+    showDiscoverSearchHint(s.items.length ? "" : (r.message || `没有找到与「${kw}」相关的博主`), false, false);
+    renderDiscoverSearchUsers();
+    if ($("discoverSearchMore")) $("discoverSearchMore").hidden = !s.hasMore;
+  } catch (e) {
+    showDiscoverSearchHint("搜索失败：" + e.message, true, false);
+  } finally {
+    s.loading = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+document.querySelectorAll("#discoverSearchPlatTabs .tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const s = state.discover.search;
+    const splat = btn.dataset.splat;
+    s.platform = splat;
+    if (s.allItems && s.allItems.length && splat !== "douyin") {
+      s.items = splat === "all" ? [...s.allItems] : s.allItems.filter((it) => it.platform === splat);
+      s.hasMore = false;
+      syncDiscoverSearchPlatTabs();
+      renderDiscoverSearchUsers();
+      if ($("discoverSearchMore")) $("discoverSearchMore").hidden = true;
+      const st = s.platformStatus?.[splat];
+      if (!s.items.length && st && !st.ok && st.message) {
+        showDiscoverSearchHint(st.message, true, Boolean(st.need_cookie));
+      } else {
+        showDiscoverSearchHint(s.items.length ? "" : `当前平台未找到与「${s.q}」相关的博主`, false, false);
+      }
+      return;
+    }
+    syncDiscoverSearchPlatTabs();
+    s.items = [];
+    s.page = 1;
+    s.hasMore = false;
+    renderDiscoverSearchUsers();
+    if ($("discoverSearchMore")) $("discoverSearchMore").hidden = true;
+    if (($("discoverUserSearchInput")?.value || "").trim()) {
+      runDiscoverUserSearch(true, splat);
+    }
   });
 });
 
-$("discoverWbRefresh")?.addEventListener("click", () => loadWeiboDiscoverFeed(true));
-$("discoverWbMore")?.addEventListener("click", () => loadWeiboDiscoverFeed(false));
-
-$("discoverWbGrid")?.addEventListener("click", (e) => {
-  const hideBtn = e.target.closest("[data-dwb-hide]");
-  if (hideBtn) {
-    const it = state.discover.wbItems[Number(hideBtn.dataset.dwbHide)];
-    if (it && it.id) {
-      state.discover.hiddenIds.add(it.id);
-      const arr = Array.from(state.discover.hiddenIds).slice(-300);
-      localStorage.setItem("douk_xhs_hidden_ids", JSON.stringify(arr));
-      renderWbDiscover();
+$("discoverUserSearchBtn")?.addEventListener("click", () => runDiscoverUserSearch(true));
+$("discoverUserSearchInput")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    runDiscoverUserSearch(true);
+  } else if (e.key === "Escape") {
+    if ($("discoverUserSearchInput").value || state.discover.search.active) {
+      e.stopPropagation();
+      exitDiscoverSearch(true);
     }
-    return;
-  }
-  const uBtn = e.target.closest("[data-dwb-user]");
-  if (uBtn) {
-    const it = state.discover.wbItems[Number(uBtn.dataset.dwbUser)];
-    if (it && it.user_id) {
-      openDiscoverUser("weibo", it.user_id, it.nickname, it.avatar, it.user_url);
-    }
-    return;
-  }
-  const nBtn = e.target.closest("[data-dwb-note]");
-  if (nBtn) {
-    const it = state.discover.wbItems[Number(nBtn.dataset.dwbNote)];
-    if (it) openDiscoverPreview(it);
-    return;
-  }
-  const card = e.target.closest(".discover-card");
-  if (card && (e.target.closest(".discover-cover-wrap") || e.target.closest(".discover-title"))) {
-    const idx = Number((card.querySelector("[data-dwb-note]") || {}).dataset?.dwbNote);
-    const it = state.discover.wbItems[idx];
-    if (it) openDiscoverPreview(it);
   }
 });
+$("discoverUserSearchInput")?.addEventListener("input", () => {
+  const val = $("discoverUserSearchInput").value;
+  if ($("discoverSearchClear")) {
+    $("discoverSearchClear").hidden = !state.discover.search.active && !val.trim();
+  }
+  if (!val.trim() && state.discover.search.active) {
+    exitDiscoverSearch(false);
+  }
+});
+$("discoverSearchClear")?.addEventListener("click", () => {
+  exitDiscoverSearch(true);
+  $("discoverUserSearchInput")?.focus();
+});
+$("discoverSearchExit")?.addEventListener("click", () => exitDiscoverSearch(true));
+$("discoverSearchMore")?.addEventListener("click", () => runDiscoverUserSearch(false));
+$("discoverSearchCookieBtn")?.addEventListener("click", () => {
+  openPlatformCookieSettings(state.discover.search.platform);
+});
+
+$("discoverSearchGrid")?.addEventListener("click", (e) => {
+  const s = state.discover.search;
+  const uBtn = e.target.closest("[data-dsearch-user]");
+  if (uBtn) {
+    const it = s.items[Number(uBtn.dataset.dsearchUser)];
+    if (it && it.id) openDiscoverUser(it.platform, it.id, it.nickname, it.avatar, it.user_url, it.followed);
+    return;
+  }
+  const fBtn = e.target.closest("[data-dsearch-follow]");
+  if (fBtn) {
+    const it = s.items[Number(fBtn.dataset.dsearchFollow)];
+    if (it && it.id) toggleDiscoverUserFollow(it.platform, it.id, fBtn, it);
+    return;
+  }
+  const pBtn = e.target.closest("[data-dsearch-parse]");
+  if (pBtn) {
+    const it = s.items[Number(pBtn.dataset.dsearchParse)];
+    if (it && it.user_url) jumpToParse(it.user_url, "user");
+  }
+});
+
+function bindDiscoverGridEvents(gridId, getItems, prefix, plat, renderFn) {
+  $(gridId)?.addEventListener("click", (e) => {
+    const items = getItems() || [];
+    const hideBtn = e.target.closest(`[data-${prefix}-hide]`);
+    if (hideBtn) {
+      const it = items[Number(hideBtn.dataset[`${prefix}Hide`])];
+      if (it && it.id) {
+        state.discover.hiddenIds.add(it.id);
+        localStorage.setItem("douk_xhs_hidden_ids", JSON.stringify(Array.from(state.discover.hiddenIds).slice(-300)));
+        renderFn();
+      }
+      return;
+    }
+    const uBtn = e.target.closest(`[data-${prefix}-user]`);
+    if (uBtn) {
+      const it = items[Number(uBtn.dataset[`${prefix}User`])];
+      if (it) {
+        const uid = plat === "douyin"
+          ? (it.sec_uid || it.user_id || "")
+          : (it.user_id || (it.sec_uid ? it.sec_uid.replace(/^(ig_|x_|xhs_|wb_)/, "") : ""));
+        if (uid) openDiscoverUser(plat, uid, it.nickname, it.avatar || "", it.user_url);
+      }
+      return;
+    }
+    const nBtn = e.target.closest(`[data-${prefix}-note]`);
+    if (nBtn) {
+      const it = items[Number(nBtn.dataset[`${prefix}Note`])];
+      if (it) openDiscoverPreview(it);
+    }
+  });
+}
+
+document.querySelectorAll("#discoverIgCats .tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.discover.igCategory = btn.dataset.igcat || "explore";
+    document.querySelectorAll("#discoverIgCats .tab").forEach((b) => b.classList.toggle("is-on", b === btn));
+    loadIgDiscoverFeed(true);
+  });
+});
+$("discoverIgMore")?.addEventListener("click", () => loadIgDiscoverFeed(false));
+bindDiscoverGridEvents("discoverIgGrid", () => state.discover.igItems, "dig", "instagram", renderIgDiscover);
+
+document.querySelectorAll("#discoverXCats .tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.discover.xCategory = btn.dataset.xcat || "for_you";
+    document.querySelectorAll("#discoverXCats .tab").forEach((b) => b.classList.toggle("is-on", b === btn));
+    loadXDiscoverFeed(true);
+  });
+});
+$("discoverXMore")?.addEventListener("click", () => loadXDiscoverFeed(false));
+bindDiscoverGridEvents("discoverXGrid", () => state.discover.xItems, "dx", "x", renderXDiscover);
+
+document.querySelectorAll("#discoverWbCats .tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.discover.wbCategory = btn.dataset.wbcat || "beauty";
+    document.querySelectorAll("#discoverWbCats .tab").forEach((b) => b.classList.toggle("is-on", b === btn));
+    loadWeiboDiscoverFeed(true);
+  });
+});
+$("discoverWbMore")?.addEventListener("click", () => loadWeiboDiscoverFeed(false));
+bindDiscoverGridEvents("discoverWbGrid", () => state.discover.wbItems, "dwb", "weibo", renderWbDiscover);
 
 document.querySelectorAll("#discoverXhsCats .tab").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.discover.category = btn.dataset.cat;
-    document.querySelectorAll("#discoverXhsCats .tab").forEach((b) => {
-      b.classList.toggle("is-on", b === btn);
-    });
+    document.querySelectorAll("#discoverXhsCats .tab").forEach((b) => b.classList.toggle("is-on", b === btn));
     loadXhsHomefeed(true);
   });
 });
-
-$("discoverXhsRefresh").addEventListener("click", () => loadXhsHomefeed(true));
 $("discoverXhsMore").addEventListener("click", () => loadXhsHomefeed(false));
+bindDiscoverGridEvents("discoverXhsGrid", () => state.discover.xhsItems, "dxhs", "xhs", renderXhsDiscover);
 
-$("discoverXhsGrid").addEventListener("click", (e) => {
-  const hideBtn = e.target.closest("[data-dxhs-hide]");
-  if (hideBtn) {
-    const it = state.discover.xhsItems[Number(hideBtn.dataset.dxhsHide)];
-    if (it && it.id) {
-      state.discover.hiddenIds.add(it.id);
-      const arr = Array.from(state.discover.hiddenIds).slice(-300);
-      localStorage.setItem("douk_xhs_hidden_ids", JSON.stringify(arr));
-      renderXhsDiscover();
-    }
-    return;
+function syncDiscoverFilters(fromEl) {
+  if (fromEl && fromEl.type === "checkbox") {
+    state.discover.filterIrrelevant = fromEl.checked;
+  } else if (fromEl) {
+    state.discover.blockWords = fromEl.value;
+    localStorage.setItem("douk_xhs_block_words", state.discover.blockWords);
   }
-  const uBtn = e.target.closest("[data-dxhs-user]");
-  if (uBtn) {
-    const it = state.discover.xhsItems[Number(uBtn.dataset.dxhsUser)];
-    if (it && it.user_id) {
-      openDiscoverUser("xhs", it.user_id, it.nickname, it.avatar, it.user_url);
-    }
-    return;
+  if ($("discoverBeautyFilter")) $("discoverBeautyFilter").checked = state.discover.filterIrrelevant;
+  if ($("discoverBlockInput") && $("discoverBlockInput") !== fromEl) {
+    $("discoverBlockInput").value = state.discover.blockWords;
   }
-  const nBtn = e.target.closest("[data-dxhs-note]");
-  if (nBtn) {
-    const it = state.discover.xhsItems[Number(nBtn.dataset.dxhsNote)];
-    if (it) openDiscoverPreview(it);
-    return;
+  if ($("discoverFilterDot")) {
+    $("discoverFilterDot").hidden = !(state.discover.filterIrrelevant || (state.discover.blockWords || "").trim());
   }
-  const card = e.target.closest(".discover-card");
-  if (card && (e.target.closest(".discover-cover-wrap") || e.target.closest(".discover-title"))) {
-    const idx = Number((card.querySelector("[data-dxhs-note]") || {}).dataset?.dxhsNote);
-    const it = state.discover.xhsItems[idx];
-    if (it) openDiscoverPreview(it);
-  }
-});
-
-$("discoverBlockInput").value = state.discover.blockWords;
-$("discoverBeautyFilter").addEventListener("change", () => {
-  state.discover.filterIrrelevant = $("discoverBeautyFilter").checked;
   renderXhsDiscover();
-});
-$("discoverBlockInput").addEventListener("input", () => {
-  state.discover.blockWords = $("discoverBlockInput").value;
-  localStorage.setItem("douk_xhs_block_words", state.discover.blockWords);
-  renderXhsDiscover();
-});
+  renderIgDiscover();
+  renderXDiscover();
+}
 
-$("discoverDyRefresh").addEventListener("click", () => loadDouyinBeautyFeed(true));
+syncDiscoverFilters(null);
+$("discoverBeautyFilter")?.addEventListener("change", (e) => syncDiscoverFilters(e.target));
+$("discoverBlockInput")?.addEventListener("input", (e) => syncDiscoverFilters(e.target));
+
 $("discoverDyMore").addEventListener("click", () => loadDouyinBeautyFeed(false));
-
-$("discoverDyGrid").addEventListener("click", (e) => {
-  const hideBtn = e.target.closest("[data-ddy-hide]");
-  if (hideBtn) {
-    const it = state.discover.dyItems[Number(hideBtn.dataset.ddyHide)];
-    if (it && it.id) {
-      state.discover.hiddenIds.add(it.id);
-      const arr = Array.from(state.discover.hiddenIds).slice(-300);
-      localStorage.setItem("douk_xhs_hidden_ids", JSON.stringify(arr));
-      renderDyDiscover();
-    }
-    return;
-  }
-  const uBtn = e.target.closest("[data-ddy-user]");
-  if (uBtn) {
-    const it = state.discover.dyItems[Number(uBtn.dataset.ddyUser)];
-    if (it && it.sec_uid) {
-      openDiscoverUser("douyin", it.sec_uid, it.nickname, it.avatar || "", it.user_url);
-    }
-    return;
-  }
-  const nBtn = e.target.closest("[data-ddy-note]");
-  if (nBtn) {
-    const it = state.discover.dyItems[Number(nBtn.dataset.ddyNote)];
-    if (it) openDiscoverPreview(it);
-    return;
-  }
-  const card = e.target.closest(".discover-card");
-  if (card && (e.target.closest(".discover-cover-wrap") || e.target.closest(".discover-title"))) {
-    const idx = Number((card.querySelector("[data-ddy-note]") || {}).dataset?.ddyNote);
-    const it = state.discover.dyItems[idx];
-    if (it) openDiscoverPreview(it);
-  }
-});
+bindDiscoverGridEvents("discoverDyGrid", () => state.discover.dyItems, "ddy", "douyin", renderDyDiscover);
 
 
 /* ---------------- 发现：博主主页浏览 & 作品预览 ---------------- */
@@ -5115,6 +5759,10 @@ const discoverBrowse = {
   loading: false,
   loadingAll: false,
   stopAll: false,
+  batchMode: false,
+  batchDownloading: false,
+  selected: new Set(),
+  lastIdx: -1,
 };
 
 const discoverModal = {
@@ -5124,24 +5772,55 @@ const discoverModal = {
   isVideo: false,
 };
 
+function syncDiscoverUserBatchUI() {
+  const cnt = discoverBrowse.selected.size;
+  const active = Boolean(discoverBrowse.batchMode || cnt > 0);
+  const grid = $("discoverUserGrid");
+  if (grid) {
+    grid.classList.toggle("is-batch-mode", active);
+    grid.querySelectorAll(".discover-card[data-du-idx]").forEach((card) => {
+      const idx = Number(card.dataset.duIdx);
+      const it = discoverBrowse.items[idx];
+      card.classList.toggle("is-picked", Boolean(it && discoverBrowse.selected.has(it.id)));
+    });
+  }
+  if ($("discoverUserBatch")) {
+    $("discoverUserBatch").classList.toggle("is-on", discoverBrowse.batchMode);
+    $("discoverUserBatch").textContent = discoverBrowse.batchMode ? "退出批量" : "批量选择";
+  }
+  if ($("discoverUserBatchBar")) {
+    $("discoverUserBatchBar").hidden = !active;
+  }
+  if ($("discoverUserBatchCount")) {
+    $("discoverUserBatchCount").textContent = `已选 ${cnt} 篇（支持 Ctrl / Shift 连选）`;
+  }
+  if ($("discoverUserDownloadSelected")) {
+    $("discoverUserDownloadSelected").disabled = cnt === 0 || discoverBrowse.batchDownloading;
+    $("discoverUserDownloadSelected").textContent = discoverBrowse.batchDownloading ? "正在下载…" : (cnt ? `下载选中 (${cnt})` : "下载选中");
+  }
+}
+
 function renderDiscoverUserGrid() {
   const grid = $("discoverUserGrid");
   const items = discoverBrowse.items || [];
   if (!items.length) {
     grid.innerHTML = "";
+    syncDiscoverUserBatchUI();
     return;
   }
   grid.innerHTML = items.map((it, idx) => {
     const isPartial = !it.exists && it.download_state === "partial";
+    const isPicked = discoverBrowse.selected.has(it.id);
     const badgeHtml = it.exists
       ? '<span class="discover-exists-badge">已下载</span>'
       : (isPartial ? '<span class="discover-exists-badge is-partial">部分下载</span>' : "");
     const btnCls = it.exists ? " is-exists" : (isPartial ? " is-partial" : "");
     const btnText = it.exists ? "已下载" : (isPartial ? "部分下载" : "下载");
     return `
-    <article class="discover-card">
+    <article class="discover-card${isPicked ? " is-picked" : ""}" data-du-idx="${idx}">
       <div class="discover-cover-wrap" data-du-open="${idx}">
         <img class="discover-cover" src="${escapeHtml(proxyImg(it.cover))}" loading="lazy" alt="">
+        <span class="discover-select-check" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg></span>
         ${badgeHtml}
         <span class="discover-badge">${escapeHtml(it.type || "图文")}</span>
       </div>
@@ -5155,6 +5834,7 @@ function renderDiscoverUserGrid() {
     </article>
   `;
   }).join("");
+  syncDiscoverUserBatchUI();
 }
 
 async function loadDiscoverUserPage(reset) {
@@ -5197,6 +5877,18 @@ async function loadDiscoverUserPage(reset) {
         since_id: discoverBrowse.cursor || "",
       });
       r = await api(`/api/discover/weibo/user?${qs.toString()}`);
+    } else if (discoverBrowse.platform === "instagram") {
+      const qs = new URLSearchParams({
+        username: discoverBrowse.id,
+        cursor: discoverBrowse.cursor || "",
+      });
+      r = await api(`/api/discover/ig/user?${qs.toString()}`);
+    } else if (discoverBrowse.platform === "x") {
+      const qs = new URLSearchParams({
+        username: discoverBrowse.id,
+        cursor: discoverBrowse.cursor || "",
+      });
+      r = await api(`/api/discover/x/user?${qs.toString()}`);
     } else {
       const qs = new URLSearchParams({
         sec_uid: discoverBrowse.id,
@@ -5219,6 +5911,15 @@ async function loadDiscoverUserPage(reset) {
       discoverBrowse.avatar = r.avatar;
       $("discoverUserAvatar").src = proxyImg(r.avatar);
       $("discoverUserAvatar").hidden = false;
+    }
+    if (typeof r.followed === "boolean") {
+      discoverBrowse.followed = r.followed;
+      const fBtn = $("discoverUserFollow");
+      if (fBtn) {
+        fBtn.dataset.followed = r.followed ? "1" : "0";
+        fBtn.textContent = r.followed ? "已关注" : "关注";
+        fBtn.classList.toggle("is-on", r.followed);
+      }
     }
     const incoming = r.items || [];
     const seen = new Set(discoverBrowse.items.map((x) => x.id));
@@ -5295,16 +5996,25 @@ async function loadAllDiscoverUserPages() {
   }
 }
 
-function openDiscoverUser(platform, id, nickname, avatar, userUrl) {
+function openDiscoverUser(platform, id, nickname, avatar, userUrl, followed) {
   discoverBrowse.stopAll = true;
+  discoverBrowse.batchMode = false;
+  discoverBrowse.batchDownloading = false;
+  discoverBrowse.selected.clear();
+  discoverBrowse.lastIdx = -1;
   discoverBrowse.platform = platform;
   discoverBrowse.id = id;
   discoverBrowse.nickname = nickname || "博主主页";
   discoverBrowse.avatar = avatar || "";
+  discoverBrowse.followed = Boolean(followed);
   discoverBrowse.userUrl = userUrl || (
     platform === "xhs"
       ? `https://www.xiaohongshu.com/user/profile/${id}`
-      : (platform === "weibo" ? `https://weibo.com/u/${id}` : `https://www.douyin.com/user/${id}`)
+      : (platform === "weibo"
+        ? `https://weibo.com/u/${id}`
+        : (platform === "instagram"
+          ? `https://www.instagram.com/${id}/`
+          : (platform === "x" ? `https://x.com/${id}` : `https://www.douyin.com/user/${id}`)))
   );
   discoverBrowse.xsecToken = "";
   if (platform === "xhs" && discoverBrowse.userUrl) {
@@ -5312,13 +6022,19 @@ function openDiscoverUser(platform, id, nickname, avatar, userUrl) {
       discoverBrowse.xsecToken = new URL(discoverBrowse.userUrl).searchParams.get("xsec_token") || "";
     } catch (e) { /* ignore */ }
   }
-  $("discoverXhsPane").hidden = true;
-  if ($("discoverWbPane")) $("discoverWbPane").hidden = true;
-  $("discoverDyPane").hidden = true;
-  $("discoverFollowingPane").hidden = true;
+  closeDiscoverPopovers();
   $("discoverUserPane").hidden = false;
+  syncDiscoverUI();
+  syncDiscoverUserBatchUI();
   $("discoverUserName").textContent = discoverBrowse.nickname;
   $("discoverUserMeta").textContent = "";
+  if ($("discoverUserFollow")) {
+    const canFollow = platform === "xhs" || platform === "weibo" || platform === "instagram" || platform === "x";
+    $("discoverUserFollow").hidden = !canFollow;
+    $("discoverUserFollow").dataset.followed = discoverBrowse.followed ? "1" : "0";
+    $("discoverUserFollow").textContent = discoverBrowse.followed ? "已关注" : "关注";
+    $("discoverUserFollow").classList.toggle("is-on", discoverBrowse.followed);
+  }
   if (discoverBrowse.avatar) {
     $("discoverUserAvatar").src = proxyImg(discoverBrowse.avatar);
     $("discoverUserAvatar").hidden = false;
@@ -5331,16 +6047,45 @@ function openDiscoverUser(platform, id, nickname, avatar, userUrl) {
 $("discoverUserBack").addEventListener("click", () => {
   discoverBrowse.stopAll = true;
   $("discoverUserPane").hidden = true;
-  $("discoverXhsPane").hidden = state.discover.platform !== "xhs";
-  if ($("discoverWbPane")) $("discoverWbPane").hidden = state.discover.platform !== "weibo";
-  $("discoverDyPane").hidden = state.discover.platform !== "douyin";
-  $("discoverFollowingPane").hidden = state.discover.platform !== "following";
+  syncDiscoverUI();
 });
 
 $("discoverUserMore").addEventListener("click", () => loadDiscoverUserPage(false));
 $("discoverUserLoadAll")?.addEventListener("click", loadAllDiscoverUserPages);
-$("discoverUserBatch").addEventListener("click", () => {
+$("discoverUserFollow")?.addEventListener("click", () => {
+  toggleDiscoverUserFollow(discoverBrowse.platform, discoverBrowse.id, $("discoverUserFollow"), discoverBrowse);
+});
+$("discoverUserBatch")?.addEventListener("click", () => {
+  discoverBrowse.batchMode = !discoverBrowse.batchMode;
+  if (!discoverBrowse.batchMode) {
+    discoverBrowse.selected.clear();
+    discoverBrowse.lastIdx = -1;
+  }
+  syncDiscoverUserBatchUI();
+});
+$("discoverUserParseAll")?.addEventListener("click", () => {
   if (discoverBrowse.userUrl) jumpToParse(discoverBrowse.userUrl, "user");
+});
+$("discoverUserSelectAll")?.addEventListener("click", () => {
+  for (const it of discoverBrowse.items) {
+    if (it && it.id) discoverBrowse.selected.add(it.id);
+  }
+  syncDiscoverUserBatchUI();
+});
+$("discoverUserSelectMissing")?.addEventListener("click", () => {
+  discoverBrowse.selected.clear();
+  for (const it of discoverBrowse.items) {
+    if (it && it.id && !it.exists) discoverBrowse.selected.add(it.id);
+  }
+  syncDiscoverUserBatchUI();
+});
+$("discoverUserSelectClear")?.addEventListener("click", () => {
+  discoverBrowse.selected.clear();
+  discoverBrowse.lastIdx = -1;
+  syncDiscoverUserBatchUI();
+});
+$("discoverUserDownloadSelected")?.addEventListener("click", () => {
+  downloadSelectedFromDiscover();
 });
 
 window.addEventListener("scroll", () => {
@@ -5393,7 +6138,7 @@ function renderPreviewSlide() {
 
 function isVideoMediaUrl(u) {
   return /\.(mp4|mov)(\?|$)/i.test(u)
-    || /sns-video|douyinvod\.com|weibocdn\.com|video\.weibo\.com|livephoto=|livephoto\.us\.sinaimg\.cn|mime_type=video_mp4|\/video\/tos\//i.test(u);
+    || /sns-video|douyinvod\.com|weibocdn\.com|video\.weibo\.com|video\.twimg\.com|livephoto=|livephoto\.us\.sinaimg\.cn|mime_type=video_mp4|\/video\/tos\//i.test(u);
 }
 
 async function openDiscoverPreview(rawItem) {
@@ -5418,7 +6163,7 @@ async function openDiscoverPreview(rawItem) {
 
   try {
     let fullItem = rawItem;
-    if ((rawItem.platform === "xhs" || !rawItem.downloads) && rawItem.id) {
+    if ((rawItem.platform === "xhs" || (!rawItem.platform && !rawItem.downloads)) && rawItem.id) {
       const qs = new URLSearchParams({
         id: rawItem.id,
         xsec_token: rawItem.xsec_token || "",
@@ -5550,8 +6295,14 @@ $("dpViewUser").addEventListener("click", () => {
   $("dpVideo").pause();
   $("discoverPreview").close();
   if (!it) return;
-  if (it.platform === "xhs" && it.uid) {
-    openDiscoverUser("xhs", it.uid, it.nickname, it.avatar, it.user_url);
+  if (it.platform === "xhs" && (it.uid || it.user_id)) {
+    openDiscoverUser("xhs", it.uid || it.user_id, it.nickname, it.avatar, it.user_url);
+  } else if (it.platform === "weibo" && (it.user_id || it.uid)) {
+    openDiscoverUser("weibo", it.user_id || it.uid, it.nickname, it.avatar, it.user_url);
+  } else if (it.platform === "instagram" && (it.user_id || it.sec_uid)) {
+    openDiscoverUser("instagram", it.user_id || it.sec_uid.replace(/^ig_/, ""), it.nickname, it.avatar, it.user_url);
+  } else if (it.platform === "x" && (it.user_id || it.sec_uid)) {
+    openDiscoverUser("x", it.user_id || it.sec_uid.replace(/^x_/, ""), it.nickname, it.avatar, it.user_url);
   } else if (it.sec_uid) {
     openDiscoverUser("douyin", it.sec_uid, it.nickname, it.avatar, "");
   }
@@ -5561,13 +6312,99 @@ $("dpDownload").addEventListener("click", () => {
   if (discoverModal.item) downloadSingleFromDiscover(discoverModal.item);
 });
 
-$("discoverUserGrid").addEventListener("click", async (e) => {
-  const openEl = e.target.closest("[data-du-open]");
-  if (openEl) {
-    const it = discoverBrowse.items[Number(openEl.dataset.duOpen)];
-    if (it) openDiscoverPreview(it);
+async function downloadSelectedFromDiscover() {
+  if (discoverBrowse.batchDownloading) return;
+  const picked = discoverBrowse.items.filter((it) => it && it.id && discoverBrowse.selected.has(it.id));
+  if (!picked.length) {
+    showToast("请先勾选要下载的作品");
     return;
   }
+  discoverBrowse.batchDownloading = true;
+  syncDiscoverUserBatchUI();
+  try {
+    const readyItems = [];
+    const needDetail = [];
+    for (const it of picked) {
+      if (it.downloads && it.downloads.length) {
+        readyItems.push(it);
+      } else {
+        needDetail.push(it);
+      }
+    }
+    if (needDetail.length) {
+      showToast(`正在获取 ${needDetail.length} 篇作品详情…`);
+      const concurrency = 3;
+      for (let i = 0; i < needDetail.length; i += concurrency) {
+        const chunk = needDetail.slice(i, i + concurrency);
+        const resList = await Promise.all(chunk.map(async (it) => {
+          try {
+            const qs = new URLSearchParams({ id: it.id, xsec_token: it.xsec_token || "", xsec_source: "pc_user" });
+            const r = await api(`/api/discover/xhs/note?${qs.toString()}`);
+            return r && r.ok && r.item ? r.item : null;
+          } catch (e) {
+            return null;
+          }
+        }));
+        for (const full of resList) {
+          if (full && full.downloads && full.downloads.length) readyItems.push(full);
+        }
+      }
+    }
+    if (!readyItems.length) {
+      showToast("所选作品暂无可下载的媒体文件");
+      return;
+    }
+    showToast(`开始下载已选的 ${readyItems.length} 篇作品…`);
+    const r = await api("/api/download", { items: readyItems, tab: "post" });
+    if (!r.ok || !r.job) {
+      showToast(r.message || "启动下载失败");
+      return;
+    }
+    state.gallery.dirty = true;
+    const byId = new Map(discoverBrowse.items.map((x) => [x.id, x]));
+    for (let i = 0; i < 240; i++) {
+      await sleep(500);
+      const jr = await api(`/api/job?id=${encodeURIComponent(r.job)}`);
+      const job = jr && jr.job;
+      if (!job) break;
+      if (!job.running) {
+        let okCnt = 0;
+        let skipCnt = 0;
+        let errCnt = 0;
+        for (const [id, st] of Object.entries(job.items || {})) {
+          const target = byId.get(id);
+          if (st.status === "done" || st.status === "skip") {
+            if (target) {
+              target.exists = true;
+              target.download_state = "all";
+            }
+            if (st.status === "done") okCnt += 1;
+            else skipCnt += 1;
+          } else if (st.status === "error") {
+            errCnt += 1;
+          }
+        }
+        discoverBrowse.selected.clear();
+        discoverBrowse.lastIdx = -1;
+        renderDiscoverUserGrid();
+        const parts = [];
+        if (okCnt) parts.push(`新下载 ${okCnt} 篇`);
+        if (skipCnt) parts.push(`已存在 ${skipCnt} 篇`);
+        if (errCnt) parts.push(`失败 ${errCnt} 篇`);
+        showToast(parts.length ? `批量完成：${parts.join("，")}` : "批量下载已结束");
+        return;
+      }
+    }
+    showToast("仍在后台下载中，稍后可在画廊查看");
+  } catch (e) {
+    showToast("批量下载失败：" + e.message);
+  } finally {
+    discoverBrowse.batchDownloading = false;
+    syncDiscoverUserBatchUI();
+  }
+}
+
+$("discoverUserGrid").addEventListener("click", async (e) => {
   const dlBtn = e.target.closest("[data-du-dl]");
   if (dlBtn) {
     const it = discoverBrowse.items[Number(dlBtn.dataset.duDl)];
@@ -5585,6 +6422,43 @@ $("discoverUserGrid").addEventListener("click", async (e) => {
         dlBtn.disabled = false;
       }
     }
+    return;
+  }
+
+  const card = e.target.closest(".discover-card[data-du-idx]");
+  if (!card) return;
+  const idx = Number(card.dataset.duIdx);
+  const it = discoverBrowse.items[idx];
+  if (!it) return;
+
+  const isMod = e.ctrlKey || e.metaKey || e.shiftKey;
+  if (isMod || discoverBrowse.batchMode) {
+    e.preventDefault();
+    if (e.shiftKey) {
+      window.getSelection()?.removeAllRanges();
+      discoverBrowse.batchMode = true;
+      const start = discoverBrowse.lastIdx >= 0 ? Math.min(discoverBrowse.lastIdx, idx) : idx;
+      const end = discoverBrowse.lastIdx >= 0 ? Math.max(discoverBrowse.lastIdx, idx) : idx;
+      for (let i = start; i <= end; i++) {
+        const item = discoverBrowse.items[i];
+        if (item && item.id) discoverBrowse.selected.add(item.id);
+      }
+    } else {
+      if (e.ctrlKey || e.metaKey) discoverBrowse.batchMode = true;
+      if (it.id) {
+        if (discoverBrowse.selected.has(it.id)) discoverBrowse.selected.delete(it.id);
+        else discoverBrowse.selected.add(it.id);
+      }
+    }
+    discoverBrowse.lastIdx = idx;
+    syncDiscoverUserBatchUI();
+    return;
+  }
+
+  const openEl = e.target.closest("[data-du-open]");
+  if (openEl) {
+    discoverBrowse.lastIdx = idx;
+    openDiscoverPreview(it);
   }
 });
 

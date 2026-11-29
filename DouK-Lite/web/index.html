@@ -163,6 +163,8 @@
               <option value="douyin">抖音</option>
               <option value="xhs">小红书</option>
               <option value="weibo">微博</option>
+              <option value="instagram">INS</option>
+              <option value="x">X</option>
             </select>
             <select id="galSort" class="select" aria-label="排序方式">
               <option value="newest">最新优先</option>
@@ -195,7 +197,6 @@
           <span>返回画廊</span>
         </button>
         <div class="actions">
-          <button class="ghost" id="libBrowseHome" type="button">预览Ta主页</button>
           <button class="ghost" id="libLinkAccounts" type="button">关联账号</button>
           <button class="ghost" id="libDedupScan" type="button">查重审查</button>
           <button class="ghost" id="libRemark" type="button">备注</button>
@@ -231,6 +232,8 @@
               <button class="tab" data-pf="douyin" type="button">抖音</button>
               <button class="tab" data-pf="xhs" type="button">小红书</button>
               <button class="tab" data-pf="weibo" type="button">微博</button>
+              <button class="tab" data-pf="instagram" type="button">INS</button>
+              <button class="tab" data-pf="x" type="button">X</button>
             </div>
           </div>
           <div class="feed-tools">
@@ -253,20 +256,23 @@
 
     <!-- ============ 发现 ============ -->
     <section class="view" id="viewDiscover" hidden>
-      <header class="view-head">
-        <div>
-          <h1>发现</h1>
-          <p class="view-sub">刷小红书推荐、微博频道、抖音关注动态，或直接查看你在三个平台关注的博主</p>
+      <header class="discover-masthead">
+        <h1>发现</h1>
+        <div class="discover-searchbox" role="search">
+          <svg class="discover-search-ic" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="5.2"/>
+            <path d="M12.2 12.2L15.6 15.6"/>
+          </svg>
+          <input id="discoverUserSearchInput" type="search" autocomplete="off" spellcheck="false"
+                 aria-label="搜索博主" placeholder="全平台搜索博主昵称或关键词…">
+          <button id="discoverSearchClear" class="discover-search-clear" type="button" aria-label="清空搜索" hidden>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
+            </svg>
+          </button>
+          <button id="discoverUserSearchBtn" class="discover-search-submit" type="button">搜索</button>
         </div>
-        <div class="discover-head-actions">
-          <div class="segmented" id="discoverPlatformTabs" role="tablist" aria-label="平台">
-            <button class="seg-btn is-on" data-dplat="xhs" role="tab" aria-selected="true" type="button">小红书推荐</button>
-            <button class="seg-btn" data-dplat="weibo" role="tab" aria-selected="false" type="button">微博发现</button>
-            <button class="seg-btn" data-dplat="douyin" role="tab" aria-selected="false" type="button">抖音关注流</button>
-            <button class="seg-btn" data-dplat="following" role="tab" aria-selected="false" type="button">我的关注</button>
-          </div>
-          <button class="ghost" id="toggleLinkParse" type="button">+ 指定链接下载</button>
-        </div>
+        <button class="ghost" id="toggleLinkParse" type="button">+ 链接下载</button>
       </header>
 
       <section class="discover-link-panel" id="viewDownload" hidden>
@@ -286,7 +292,7 @@
             <button class="primary" id="go" type="button">解析</button>
           </div>
 
-          <p class="hint" id="hint">例如：https://v.douyin.com/xxxxxxx/ 或 https://www.xiaohongshu.com/user/profile/... 或 https://weibo.com/u/...</p>
+          <p class="hint" id="hint">例如：https://v.douyin.com/xxxxxxx/ 或 https://www.xiaohongshu.com/user/profile/... 或 https://weibo.com/u/... 或 https://www.instagram.com/username/ 或 https://x.com/username</p>
 
           <label class="quick" id="quickWrap" hidden>
             <input type="checkbox" id="quickParse">
@@ -348,6 +354,163 @@
         </section>
       </section>
 
+      <div class="discover-subbar" id="discoverSubbar">
+        <div class="discover-subbar-left">
+          <div class="segmented" id="discoverModeTabs" role="tablist" aria-label="发现模式">
+            <button class="seg-btn is-on" data-dmode="feed" role="tab" aria-selected="true" type="button">探索</button>
+            <button class="seg-btn" data-dmode="following" role="tab" aria-selected="false" type="button">关注</button>
+          </div>
+          <span class="discover-sep" aria-hidden="true"></span>
+          <div class="discover-source-wrap" id="discoverSourceWrap">
+            <button class="discover-source-btn" id="discoverSourceBtn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="discoverSourceMenu">
+              <span class="plat-dot is-xhs" id="discoverSourceDot" aria-hidden="true"></span>
+              <span id="discoverSourceLabel">小红书</span>
+              <svg class="discover-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 6.5L8 10l3.5-3.5"/>
+              </svg>
+            </button>
+            <div class="discover-popover discover-source-menu" id="discoverSourceMenu" role="listbox" aria-label="内容来源平台" hidden>
+              <button class="discover-source-opt is-on" role="option" aria-selected="true" data-dsource="xhs" type="button">
+                <span class="plat-dot is-xhs" aria-hidden="true"></span>
+                <span class="discover-source-opt-main">
+                  <span class="discover-source-opt-name">小红书</span>
+                  <span class="discover-source-opt-sub">图文穿搭</span>
+                </span>
+                <svg class="discover-source-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+              </button>
+              <button class="discover-source-opt" role="option" aria-selected="false" data-dsource="weibo" type="button">
+                <span class="plat-dot is-weibo" aria-hidden="true"></span>
+                <span class="discover-source-opt-main">
+                  <span class="discover-source-opt-name">微博</span>
+                  <span class="discover-source-opt-sub">频道动态</span>
+                </span>
+                <svg class="discover-source-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+              </button>
+              <button class="discover-source-opt" role="option" aria-selected="false" data-dsource="instagram" type="button">
+                <span class="plat-dot is-instagram" aria-hidden="true"></span>
+                <span class="discover-source-opt-main">
+                  <span class="discover-source-opt-name">Instagram</span>
+                  <span class="discover-source-opt-sub">Explore · Reels</span>
+                </span>
+                <svg class="discover-source-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+              </button>
+              <button class="discover-source-opt" role="option" aria-selected="false" data-dsource="x" type="button">
+                <span class="plat-dot is-x" aria-hidden="true"></span>
+                <span class="discover-source-opt-main">
+                  <span class="discover-source-opt-name">X</span>
+                  <span class="discover-source-opt-sub">推荐 · 摄影</span>
+                </span>
+                <svg class="discover-source-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+              </button>
+              <button class="discover-source-opt" role="option" aria-selected="false" data-dsource="douyin" type="button">
+                <span class="plat-dot is-douyin" aria-hidden="true"></span>
+                <span class="discover-source-opt-main">
+                  <span class="discover-source-opt-name">抖音</span>
+                  <span class="discover-source-opt-sub">关注流</span>
+                </span>
+                <svg class="discover-source-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="discover-subbar-mid">
+          <div class="discover-cats-wrap" id="discoverCatsWrap">
+            <div class="tabs discover-cats discover-cats-scroll" id="discoverXhsCats" role="tablist" aria-label="小红书频道">
+              <button class="tab is-on" data-cat="homefeed.fashion_v3" type="button">穿搭</button>
+              <button class="tab" data-cat="homefeed.cosmetics_v3" type="button">彩妆</button>
+              <button class="tab" data-cat="homefeed_recommend" type="button">推荐</button>
+              <button class="tab" data-cat="homefeed.travel_v3" type="button">旅行</button>
+              <button class="tab" data-cat="homefeed.fitness_v3" type="button">健身</button>
+              <button class="tab" data-cat="homefeed.food_v3" type="button">美食</button>
+              <button class="tab" data-cat="homefeed.household_product_v3" type="button">家居</button>
+              <button class="tab" data-cat="homefeed.movie_and_tv_v3" type="button">影视</button>
+              <button class="tab" data-cat="homefeed.career_v3" type="button">职场</button>
+              <button class="tab" data-cat="homefeed.love_v3" type="button">情感</button>
+            </div>
+            <div class="tabs discover-cats discover-cats-scroll" id="discoverWbCats" role="tablist" aria-label="微博频道" hidden>
+              <button class="tab is-on" data-wbcat="beauty" type="button">颜值</button>
+              <button class="tab" data-wbcat="fashion" type="button">时尚</button>
+              <button class="tab" data-wbcat="photo" type="button">摄影</button>
+              <button class="tab" data-wbcat="star" type="button">明星</button>
+              <button class="tab" data-wbcat="fitness" type="button">健身</button>
+              <button class="tab" data-wbcat="travel" type="button">旅游</button>
+              <button class="tab" data-wbcat="hot" type="button">热门</button>
+              <button class="tab" data-wbcat="friends" type="button">关注动态</button>
+            </div>
+            <div class="tabs discover-cats discover-cats-scroll" id="discoverIgCats" role="tablist" aria-label="Instagram 频道" hidden>
+              <button class="tab is-on" data-igcat="explore" type="button">推荐</button>
+              <button class="tab" data-igcat="following" type="button">关注动态</button>
+              <button class="tab" data-igcat="fashion" type="button">穿搭</button>
+              <button class="tab" data-igcat="beauty" type="button">颜值</button>
+              <button class="tab" data-igcat="photo" type="button">摄影</button>
+              <button class="tab" data-igcat="star" type="button">明星</button>
+              <button class="tab" data-igcat="fitness" type="button">健身</button>
+              <button class="tab" data-igcat="reels" type="button">Reels</button>
+            </div>
+            <div class="tabs discover-cats discover-cats-scroll" id="discoverXCats" role="tablist" aria-label="X 频道" hidden>
+              <button class="tab is-on" data-xcat="for_you" type="button">推荐</button>
+              <button class="tab" data-xcat="following" type="button">关注动态</button>
+              <button class="tab" data-xcat="beauty" type="button">颜值</button>
+              <button class="tab" data-xcat="fashion" type="button">穿搭</button>
+              <button class="tab" data-xcat="photo" type="button">写真摄影</button>
+              <button class="tab" data-xcat="cosplay" type="button">Coser</button>
+              <button class="tab" data-xcat="star" type="button">明星偶像</button>
+              <button class="tab" data-xcat="fitness" type="button">健身</button>
+              <button class="tab" data-xcat="video" type="button">视频</button>
+            </div>
+            <div class="tabs discover-cats discover-cats-scroll" id="discoverDyCats" role="tablist" aria-label="抖音频道" hidden>
+              <button class="tab is-on" type="button">关注动态</button>
+            </div>
+          </div>
+          <div class="discover-follow-tools" id="discoverFollowTools" hidden>
+            <input id="discoverFollowSearch" class="discover-follow-filter" type="search" autocomplete="off" spellcheck="false"
+                   aria-label="筛选关注博主" placeholder="在已加载的关注博主中筛选昵称或简介…">
+          </div>
+        </div>
+
+        <div class="discover-subbar-right">
+          <div class="discover-subbar-actions" id="discoverFeedActions">
+            <div class="discover-filter-wrap" id="discoverFilterWrap">
+              <button class="ghost discover-filter-btn" id="discoverFilterBtn" type="button" aria-expanded="false" aria-controls="discoverFilterPopover">
+                <svg class="btn-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                  <path d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3"/>
+                </svg>
+                <span>筛选</span>
+                <i class="discover-filter-dot" id="discoverFilterDot" aria-hidden="true"></i>
+              </button>
+              <div class="discover-popover discover-filter-popover" id="discoverFilterPopover" hidden>
+                <label class="discover-filter-check" title="自动屏蔽美食、数码、男装、聊天截图、宠物等不相关贴文">
+                  <input type="checkbox" id="discoverBeautyFilter" checked>
+                  <span>过滤不相关内容</span>
+                </label>
+                <div class="discover-filter-field">
+                  <label class="discover-filter-label" for="discoverBlockInput">自定义屏蔽词（空格分隔）</label>
+                  <input id="discoverBlockInput" class="discover-block-input" type="text" spellcheck="false"
+                         placeholder="例如：男装 美食 测评">
+                </div>
+              </div>
+            </div>
+            <button class="ghost discover-refresh-btn" id="discoverFeedRefresh" type="button">
+              <svg class="btn-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.2 7.5A5.2 5.2 0 1 1 11.8 4"/>
+                <path d="M13.5 2.5v2.8h-2.8"/>
+              </svg>
+              <span id="discoverFeedRefreshLabel">换一批</span>
+            </button>
+          </div>
+          <div class="discover-subbar-actions" id="discoverFollowActions" hidden>
+            <button class="ghost discover-refresh-btn" id="discoverFollowRefresh" type="button">
+              <svg class="btn-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.2 7.5A5.2 5.2 0 1 1 11.8 4"/>
+                <path d="M13.5 2.5v2.8h-2.8"/>
+              </svg>
+              <span>刷新列表</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div id="discoverUserPane" hidden>
         <div class="discover-user-head">
           <button class="ghost" id="discoverUserBack" type="button">← 返回</button>
@@ -358,7 +521,18 @@
               <p class="meta" id="discoverUserMeta"></p>
             </div>
           </div>
-          <button class="ghost" id="discoverUserBatch" type="button">批量勾选下载</button>
+          <button class="ghost" id="discoverUserFollow" type="button" hidden>关注</button>
+          <button class="ghost" id="discoverUserBatch" type="button">批量选择</button>
+          <button class="primary" id="discoverUserParseAll" type="button">全部下载</button>
+        </div>
+        <div class="discover-user-batch-bar" id="discoverUserBatchBar" hidden>
+          <span class="meta" id="discoverUserBatchCount">已选 0 篇（支持 Ctrl / Shift 连选）</span>
+          <div class="actions">
+            <button class="mini" id="discoverUserSelectAll" type="button">全选</button>
+            <button class="mini" id="discoverUserSelectMissing" type="button">只选未下载</button>
+            <button class="mini" id="discoverUserSelectClear" type="button">清空</button>
+            <button class="primary mini-action" id="discoverUserDownloadSelected" type="button" disabled>下载选中</button>
+          </div>
         </div>
         <p class="hint" id="discoverUserHint" hidden></p>
         <div class="discover-grid" id="discoverUserGrid"></div>
@@ -373,50 +547,12 @@
       </div>
 
       <div id="discoverXhsPane">
-        <div class="discover-bar">
-          <div class="tabs discover-cats" id="discoverXhsCats">
-            <button class="tab is-on" data-cat="homefeed.fashion_v3" type="button">穿搭</button>
-            <button class="tab" data-cat="homefeed.cosmetics_v3" type="button">彩妆</button>
-            <button class="tab" data-cat="homefeed_recommend" type="button">推荐</button>
-            <button class="tab" data-cat="homefeed.travel_v3" type="button">旅行</button>
-            <button class="tab" data-cat="homefeed.fitness_v3" type="button">健身</button>
-            <button class="tab" data-cat="homefeed.food_v3" type="button">美食</button>
-            <button class="tab" data-cat="homefeed.household_product_v3" type="button">家居</button>
-            <button class="tab" data-cat="homefeed.movie_and_tv_v3" type="button">影视</button>
-            <button class="tab" data-cat="homefeed.career_v3" type="button">职场</button>
-            <button class="tab" data-cat="homefeed.love_v3" type="button">情感</button>
-          </div>
-          <div class="discover-tools">
-            <label class="discover-toggle" title="自动屏蔽美食、数码、男装、聊天截图、宠物等不相关贴文">
-              <input type="checkbox" id="discoverBeautyFilter" checked>
-              <span>过滤不相关</span>
-            </label>
-            <input id="discoverBlockInput" class="discover-block-input" type="text" spellcheck="false"
-                   placeholder="自定义屏蔽词（空格分隔）" title="输入不想看到的关键词，用空格分隔">
-            <button class="ghost" id="discoverXhsRefresh" type="button">换一批</button>
-          </div>
-        </div>
         <p class="hint" id="discoverXhsHint" hidden></p>
         <div class="discover-grid" id="discoverXhsGrid"></div>
         <button class="ghost lib-more" id="discoverXhsMore" type="button" hidden>加载更多</button>
       </div>
 
       <div id="discoverWbPane" hidden>
-        <div class="discover-bar">
-          <div class="tabs discover-cats" id="discoverWbCats">
-            <button class="tab is-on" data-wbcat="beauty" type="button">颜值</button>
-            <button class="tab" data-wbcat="fashion" type="button">时尚</button>
-            <button class="tab" data-wbcat="photo" type="button">摄影</button>
-            <button class="tab" data-wbcat="star" type="button">明星</button>
-            <button class="tab" data-wbcat="fitness" type="button">健身</button>
-            <button class="tab" data-wbcat="travel" type="button">旅游</button>
-            <button class="tab" data-wbcat="hot" type="button">热门</button>
-            <button class="tab" data-wbcat="friends" type="button">关注动态</button>
-          </div>
-          <div class="discover-tools">
-            <button class="ghost" id="discoverWbRefresh" type="button">换一批</button>
-          </div>
-        </div>
         <div class="discover-hint-row">
           <p class="hint" id="discoverWbHint" hidden></p>
           <button class="mini" id="discoverWbCookieBtn" type="button" hidden>去填微博 Cookie</button>
@@ -425,39 +561,58 @@
         <button class="ghost lib-more" id="discoverWbMore" type="button" hidden>加载更多</button>
       </div>
 
-      <div id="discoverDyPane" hidden>
-        <div class="discover-bar">
-          <div class="tabs discover-cats">
-            <button class="tab is-on" type="button">关注博主最新动态</button>
-          </div>
-          <div class="discover-tools">
-            <button class="ghost" id="discoverDyRefresh" type="button">刷新动态</button>
-          </div>
+      <div id="discoverIgPane" hidden>
+        <div class="discover-hint-row">
+          <p class="hint" id="discoverIgHint" hidden></p>
+          <button class="mini" id="discoverIgCookieBtn" type="button" hidden>去填 INS Cookie</button>
         </div>
+        <div class="discover-grid" id="discoverIgGrid"></div>
+        <button class="ghost lib-more" id="discoverIgMore" type="button" hidden>加载更多</button>
+      </div>
+
+      <div id="discoverXPane" hidden>
+        <div class="discover-hint-row">
+          <p class="hint" id="discoverXHint" hidden></p>
+          <button class="mini" id="discoverXCookieBtn" type="button" hidden>去填 X Cookie</button>
+        </div>
+        <div class="discover-grid" id="discoverXGrid"></div>
+        <button class="ghost lib-more" id="discoverXMore" type="button" hidden>加载更多</button>
+      </div>
+
+      <div id="discoverDyPane" hidden>
         <p class="hint" id="discoverDyHint" hidden></p>
         <div class="discover-grid" id="discoverDyGrid"></div>
         <button class="ghost lib-more" id="discoverDyMore" type="button" hidden>加载更多</button>
       </div>
 
       <div id="discoverFollowingPane" hidden>
-        <div class="discover-bar">
-          <div class="tabs discover-cats" id="discoverFollowSourceTabs">
-            <button class="tab is-on" data-fsrc="xhs" type="button">小红书关注</button>
-            <button class="tab" data-fsrc="douyin" type="button">抖音关注</button>
-            <button class="tab" data-fsrc="weibo" type="button">微博关注</button>
-          </div>
-          <div class="discover-tools">
-            <input id="discoverFollowSearch" class="discover-block-input" type="text" autocomplete="off" spellcheck="false"
-                   placeholder="筛选已加载博主昵称/简介">
-            <button class="ghost" id="discoverFollowRefresh" type="button">刷新列表</button>
-          </div>
-        </div>
         <div class="discover-hint-row">
           <p class="hint" id="discoverFollowHint" hidden></p>
           <button class="mini" id="discoverFollowCookieBtn" type="button" hidden>去填微博 Cookie</button>
         </div>
         <div class="discover-follow-grid" id="discoverFollowGrid"></div>
         <button class="ghost lib-more" id="discoverFollowMore" type="button" hidden>加载更多</button>
+      </div>
+
+      <div id="discoverSearchPane" hidden>
+        <div class="discover-search-head">
+          <button class="ghost" id="discoverSearchExit" type="button">← 返回发现</button>
+          <div class="discover-search-summary" id="discoverSearchSummary"></div>
+          <div class="tabs discover-search-plats" id="discoverSearchPlatTabs" role="tablist" aria-label="切换搜索平台">
+            <button class="tab is-on" data-splat="all" role="tab" aria-selected="true" type="button">全部</button>
+            <button class="tab" data-splat="xhs" role="tab" aria-selected="false" type="button"><span class="plat-dot is-xhs" aria-hidden="true"></span>小红书</button>
+            <button class="tab" data-splat="weibo" role="tab" aria-selected="false" type="button"><span class="plat-dot is-weibo" aria-hidden="true"></span>微博</button>
+            <button class="tab" data-splat="instagram" role="tab" aria-selected="false" type="button"><span class="plat-dot is-instagram" aria-hidden="true"></span>Instagram</button>
+            <button class="tab" data-splat="x" role="tab" aria-selected="false" type="button"><span class="plat-dot is-x" aria-hidden="true"></span>X</button>
+            <button class="tab" data-splat="douyin" role="tab" aria-selected="false" type="button"><span class="plat-dot is-douyin" aria-hidden="true"></span>抖音</button>
+          </div>
+        </div>
+        <div class="discover-hint-row">
+          <p class="hint" id="discoverSearchHint" hidden></p>
+          <button class="mini" id="discoverSearchCookieBtn" type="button" hidden>去填 Cookie</button>
+        </div>
+        <div class="discover-follow-grid" id="discoverSearchGrid"></div>
+        <button class="ghost lib-more" id="discoverSearchMore" type="button" hidden>加载更多</button>
       </div>
     </section>
 
@@ -603,84 +758,155 @@
   </main>
 </div>
 
-<dialog id="settings">
+<dialog id="settings" class="settings-dialog">
   <form method="dialog" class="settings-body">
-    <h2>设置</h2>
-
-    <div class="field">
-      <span>保存到（完整路径）</span>
-      <div class="path-row">
-        <input id="setRoot" type="text" spellcheck="false" placeholder="D:\Application\douyindownload\Volume">
-        <button class="ghost" id="pickRoot" type="button">浏览…</button>
+    <div class="settings-head">
+      <h2>设置</h2>
+      <div class="segmented" id="settingsNavTabs" role="tablist" aria-label="设置分类">
+        <button class="seg-btn is-on" data-stab="general" role="tab" aria-selected="true" type="button">常规与下载</button>
+        <button class="seg-btn" data-stab="cookies" role="tab" aria-selected="false" type="button">平台 Cookie</button>
       </div>
     </div>
 
-    <div class="field">
-      <span>博主文件夹命名</span>
-      <input id="setFolderTpl" type="text" spellcheck="false" placeholder="UID{uid}_{nickname}_发布作品">
-      <small>可用占位符 <code>{uid}</code> <code>{nickname}</code> <code>{sec_uid}</code> <code>{date}</code></small>
-      <small>预览 <code id="tplPreview">—</code></small>
-    </div>
+    <div class="settings-scroll">
+      <div id="settingsGeneralPane" class="settings-pane">
+        <div class="settings-card">
+          <div class="field">
+            <span>保存到（完整路径）</span>
+            <div class="path-row">
+              <input id="setRoot" type="text" spellcheck="false" placeholder="D:\Application\douyindownload\Volume">
+              <button class="ghost" id="pickRoot" type="button">浏览…</button>
+            </div>
+          </div>
 
-    <label class="field">
-      <span>实况子文件夹名</span>
-      <input id="setLive" type="text" spellcheck="false">
-    </label>
+          <div class="field">
+            <span>博主文件夹命名</span>
+            <input id="setFolderTpl" type="text" spellcheck="false" placeholder="UID{uid}_{nickname}_发布作品">
+            <small>可用占位符 <code>{uid}</code> <code>{nickname}</code> <code>{sec_uid}</code> <code>{date}</code> · 预览 <code id="tplPreview">—</code></small>
+          </div>
 
-    <label class="field">
-      <span>视频子文件夹名</span>
-      <input id="setVideo" type="text" spellcheck="false">
-    </label>
+          <div class="settings-grid-2">
+            <label class="field">
+              <span>实况子文件夹名</span>
+              <input id="setLive" type="text" spellcheck="false">
+            </label>
+            <label class="field">
+              <span>视频子文件夹名</span>
+              <input id="setVideo" type="text" spellcheck="false">
+            </label>
+          </div>
 
-    <div class="field row">
-      <div>
-        <span>整理已下载</span>
-        <small>把误放进「实况」的普通照片挪回博主文件夹（不动视频）</small>
+          <div class="settings-grid-2">
+            <label class="field">
+              <span>同时下载数（1–6）</span>
+              <input id="setWorkers" type="number" min="1" max="6" step="1">
+            </label>
+            <div class="field settings-inline-action">
+              <span>整理已下载</span>
+              <div class="settings-inline-row">
+                <small>把误放进「实况」的普通照片挪回博主目录</small>
+                <button class="ghost" id="tidyBtn" type="button">整理</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="field row">
+            <div>
+              <span>最高画质</span>
+              <small>优先抓取原画视频，文件更大、耗时略长</small>
+            </div>
+            <button class="switch" id="setQuality" type="button" role="switch" aria-checked="false" aria-label="最高画质"></button>
+          </div>
+
+          <div class="field row">
+            <div>
+              <span>图片取最清晰源</span>
+              <small>图集下载前自动探测原图分辨率，挑清晰度最高的一张</small>
+            </div>
+            <button class="switch" id="setBestImage" type="button" role="switch" aria-checked="true" aria-label="图片取最清晰源"></button>
+          </div>
+
+          <div class="field row">
+            <div>
+              <span>下载时跨平台内容查重</span>
+              <small>仅对完全相同文件或同画面不同分辨率图片自动跳过或升级</small>
+            </div>
+            <button class="switch" id="setDedupCheck" type="button" role="switch" aria-checked="true" aria-label="下载时跨平台内容查重"></button>
+          </div>
+        </div>
       </div>
-      <button class="ghost" id="tidyBtn" type="button">整理</button>
-    </div>
 
-    <div class="field row">
-      <div>
-        <span>最高画质</span>
-        <small>优先抓取原画视频，文件更大、耗时略长</small>
+      <div id="settingsCookiesPane" class="settings-pane" hidden>
+        <p class="settings-cookie-tip">在对应网站登录后，支持直接粘贴 F12 Cookie 表格、Cookie-Editor JSON、Netscape 或 <code>key=value; ...</code> 字符串，保存时自动格式化。</p>
+        <div class="cookie-grid">
+          <div class="cookie-card">
+            <div class="cookie-card-head">
+              <div class="cookie-card-title">
+                <span class="plat-dot is-xhs" aria-hidden="true"></span>
+                <span>小红书</span>
+              </div>
+              <div class="cookie-card-actions">
+                <span class="cookie-pill" id="xhsCookieBadge">未填写</span>
+                <button class="mini cookie-clear-btn" data-clear-cookie="setXhsCookie" type="button">清空</button>
+              </div>
+            </div>
+            <textarea id="setXhsCookie" class="field-textarea field-textarea-code" rows="4" spellcheck="false"
+                      placeholder="粘贴 xiaohongshu.com Cookie（需含 web_session）"></textarea>
+            <small id="xhsCookieStatus" class="cookie-card-status"></small>
+          </div>
+
+          <div class="cookie-card">
+            <div class="cookie-card-head">
+              <div class="cookie-card-title">
+                <span class="plat-dot is-weibo" aria-hidden="true"></span>
+                <span>微博</span>
+              </div>
+              <div class="cookie-card-actions">
+                <span class="cookie-pill" id="weiboCookieBadge">未填写</span>
+                <button class="mini cookie-clear-btn" data-clear-cookie="setWeiboCookie" type="button">清空</button>
+              </div>
+            </div>
+            <textarea id="setWeiboCookie" class="field-textarea field-textarea-code" rows="4" spellcheck="false"
+                      placeholder="粘贴 weibo.com Cookie（需含 SUB）"></textarea>
+            <small id="weiboCookieStatus" class="cookie-card-status"></small>
+          </div>
+
+          <div class="cookie-card">
+            <div class="cookie-card-head">
+              <div class="cookie-card-title">
+                <span class="plat-dot is-instagram" aria-hidden="true"></span>
+                <span>Instagram</span>
+              </div>
+              <div class="cookie-card-actions">
+                <span class="cookie-pill" id="igCookieBadge">未填写</span>
+                <button class="mini cookie-clear-btn" data-clear-cookie="setIgCookie" type="button">清空</button>
+              </div>
+            </div>
+            <textarea id="setIgCookie" class="field-textarea field-textarea-code" rows="4" spellcheck="false"
+                      placeholder="粘贴 instagram.com Cookie（需含 sessionid、ds_user_id）"></textarea>
+            <small id="igCookieStatus" class="cookie-card-status"></small>
+          </div>
+
+          <div class="cookie-card">
+            <div class="cookie-card-head">
+              <div class="cookie-card-title">
+                <span class="plat-dot is-x" aria-hidden="true"></span>
+                <span>X (Twitter)</span>
+              </div>
+              <div class="cookie-card-actions">
+                <span class="cookie-pill" id="xCookieBadge">未填写</span>
+                <button class="mini cookie-clear-btn" data-clear-cookie="setXCookie" type="button">清空</button>
+              </div>
+            </div>
+            <textarea id="setXCookie" class="field-textarea field-textarea-code" rows="4" spellcheck="false"
+                      placeholder="粘贴 x.com Cookie（需含 auth_token、ct0，读关注需含 twid）"></textarea>
+            <small id="xCookieStatus" class="cookie-card-status"></small>
+          </div>
+        </div>
       </div>
-      <button class="switch" id="setQuality" type="button" role="switch" aria-checked="false" aria-label="最高画质"></button>
     </div>
-
-    <div class="field row">
-      <div>
-        <span>图片取最清晰源</span>
-        <small>图集下载前先探一遍高清地址（去掉压缩模板 / q100），挑分辨率最大的那张；探不到就用原地址</small>
-      </div>
-      <button class="switch" id="setBestImage" type="button" role="switch" aria-checked="true" aria-label="图片取最清晰源"></button>
-    </div>
-
-    <label class="field">
-      <span>同时下载数</span>
-      <input id="setWorkers" type="number" min="1" max="6" step="1">
-    </label>
-
-    <div class="field row">
-      <div>
-        <span>下载时跨平台内容查重</span>
-        <small>根据发布时间、图片数量、分辨率/大小及视觉指纹，自动跳过画廊里已有的低清重复内容</small>
-      </div>
-      <button class="switch" id="setDedupCheck" type="button" role="switch" aria-checked="true" aria-label="下载时跨平台内容查重"></button>
-    </div>
-
-    <label class="field">
-      <span>小红书 Cookie（支持直接粘贴 F12 表格 / JSON / a1=…; web_session=…）</span>
-      <textarea id="setXhsCookie" class="field-textarea field-textarea-code" rows="3" spellcheck="false"
-                placeholder="在浏览器登录 xiaohongshu.com 后，F12 复制 Cookie 表格或用 Cookie-Editor 导出粘贴到这里"></textarea>
-    </label>
-
-    <label class="field">
-      <span>微博 Cookie（支持自动识别 F12 表格 / JSON / Netscape / SUB=…）</span>
-      <textarea id="setWeiboCookie" class="field-textarea field-textarea-code" rows="3" spellcheck="false"
-                placeholder="在浏览器登录 weibo.com 后，F12 复制 Cookie 表格或用 Cookie-Editor 导出粘贴到这里（需含 SUB）"></textarea>
-      <small id="weiboCookieStatus" class="meta"></small>
-    </label>
 
     <div class="settings-foot">
       <button class="ghost" value="cancel" type="submit">取消</button>

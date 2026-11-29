@@ -177,13 +177,19 @@ def parse_target(text, _depth=0):
         return None
 
     if _depth == 0:
-        from douk_lite import weibo_api, xhs_api
+        from douk_lite import ig_api, weibo_api, x_api, xhs_api
         xhs_target = xhs_api.parse_xhs_target(text)
         if xhs_target:
             return xhs_target
         wb_target = weibo_api.parse_weibo_target(text)
         if wb_target:
             return wb_target
+        ig_target = ig_api.parse_ig_target(text)
+        if ig_target:
+            return ig_target
+        x_target = x_api.parse_x_target(text)
+        if x_target:
+            return x_target
 
     url = extract_url(text)
 
@@ -516,6 +522,12 @@ def remember_creator(items, tab="", downloaded=False, full=True):
         elif sec.startswith("wb_"):
             entry["platform"] = "weibo"
             entry["url"] = "https://weibo.com/u/" + sec[3:]
+        elif sec.startswith("ig_"):
+            entry["platform"] = "instagram"
+            entry["url"] = "https://www.instagram.com/" + sec[3:] + "/"
+        elif sec.startswith("x_"):
+            entry["platform"] = "x"
+            entry["url"] = "https://x.com/" + sec[2:]
         else:
             entry["platform"] = "douyin"
             entry["url"] = "https://www.douyin.com/user/" + sec

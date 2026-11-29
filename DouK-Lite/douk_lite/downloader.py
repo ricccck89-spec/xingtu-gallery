@@ -283,17 +283,34 @@ def _is_weibo_url(url):
     return any(h in u for h in ("sinaimg.cn", "weibocdn.com", "weibo.com", "weibo.cn", "sina.cn"))
 
 
+def _is_ig_url(url):
+    u = (url or "").lower()
+    return any(h in u for h in ("instagram.com", "cdninstagram.com", "fbcdn.net"))
+
+
+def _is_x_url(url):
+    u = (url or "").lower()
+    return any(h in u for h in ("twimg.com", "x.com", "twitter.com"))
+
+
 def download_file(url, dest, cookie="", retries=3):
     is_xhs = _is_xhs_url(url)
     is_wb = _is_weibo_url(url)
-    referer = "https://www.xiaohongshu.com/" if is_xhs else ("https://weibo.com/" if is_wb else "https://www.douyin.com/")
+    is_ig = _is_ig_url(url)
+    is_x = _is_x_url(url)
+    referer = (
+        "https://www.xiaohongshu.com/" if is_xhs
+        else ("https://weibo.com/" if is_wb
+              else ("https://www.instagram.com/" if is_ig
+                    else ("https://x.com/" if is_x else "https://www.douyin.com/")))
+    )
     headers = {
         "User-Agent": config.UA,
         "Referer": referer,
         "Accept": "*/*",
         "Connection": "close",
     }
-    if cookie and not is_xhs and not is_wb:
+    if cookie and not is_xhs and not is_wb and not is_ig and not is_x:
         headers["Cookie"] = cookie
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -404,14 +421,21 @@ def probe_image(url, cookie="", timeout=8):
     """只取前 32KB，读分辨率 + 总大小；不是图片就返回 None。"""
     is_xhs = _is_xhs_url(url)
     is_wb = _is_weibo_url(url)
-    referer = "https://www.xiaohongshu.com/" if is_xhs else ("https://weibo.com/" if is_wb else "https://www.douyin.com/")
+    is_ig = _is_ig_url(url)
+    is_x = _is_x_url(url)
+    referer = (
+        "https://www.xiaohongshu.com/" if is_xhs
+        else ("https://weibo.com/" if is_wb
+              else ("https://www.instagram.com/" if is_ig
+                    else ("https://x.com/" if is_x else "https://www.douyin.com/")))
+    )
     headers = {
         "User-Agent": config.UA,
         "Referer": referer,
         "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
         "Range": "bytes=0-32767",
     }
-    if cookie and not is_xhs and not is_wb:
+    if cookie and not is_xhs and not is_wb and not is_ig and not is_x:
         headers["Cookie"] = cookie
     req = urllib.request.Request(url, headers=headers)
     ctx = ssl.create_default_context()
