@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import mimetypes
 import random
 import re
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -21,7 +24,8 @@ from douk_lite import config, media, state
 DEFAULT_WORKFLOW = ""
 DEFAULT_SERVER = "http://127.0.0.1:8188"
 DEFAULT_PREFIX = "QW21_batch"
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+COMFY_NATIVE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGE_EXTS = set(config.IMAGE_EXT) | COMFY_NATIVE_EXTS | {".avif", ".tif", ".tiff", ".ico"}
 _COMFY_SUFFIX_RE = re.compile(r"_comfy(?:_.*)?$", re.IGNORECASE)
 _ILLEGAL_NAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\s]+')
 PRESETS_FILE = Path(__file__).resolve().parent.parent / "cache" / "comfy_presets.json"
@@ -37,14 +41,37 @@ _state: dict = {
     "running": False,
     "total": 0,
     "done": 0,
+    "total_files": 0,
+    "round_total": 0,
+    "round_index": 0,
+    "round_label": "",
+    "round_done": 0,
     "current_file": "",
     "workflow": DEFAULT_WORKFLOW,
     "server": DEFAULT_SERVER,
     "prefix": DEFAULT_PREFIX,
     "prompt": "",
+    "prompts": [],
+    "chain_outputs": False,
     "error": "",
     "logs": [],
+    "started_at": 0.0,
+    "ended_at": 0.0,
+    "current_started_at": 0.0,
+    "timings": [],
 }
+
+
+def _format_duration(seconds: float) -> str:
+    sec = max(0.0, float(seconds))
+    if sec < 60:
+        return f"{sec:.1f}s"
+    if sec < 3600:
+        mins, rem = divmod(sec, 60)
+        return f"{int(mins)}m {rem:.1f}s"
+    hours, rem = divmod(sec, 3600)
+    mins, secs = divmod(rem, 60)
+    return f"{int(hours)}h {int(mins)}m {secs:.0f}s"
 
 
 def _append_log(msg: str) -> None:
@@ -169,11 +196,46 @@ def get_queue_status(server: str = DEFAULT_SERVER) -> tuple[int, int] | None:
         return None
 
 
+def _read_image_for_comfy(image_path: Path) -> tuple[bytes, str, str]:
+    safe_name = image_path.name.replace('"', "_").replace("\r", "").replace("\n", "")
+    ext = image_path.suffix.lower()
+    if ext in COMFY_NATIVE_EXTS:
+        mime_type = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+        return image_path.read_bytes(), safe_name, mime_type
+
+    png_name = f"{image_path.stem}.png".replace('"', "_").replace("\r", "").replace("\n", "")
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(image_path) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            return buf.getvalue(), png_name, "image/png"
+    except Exception:
+        pass
+
+    ffmpeg = config.tool_path("ffmpeg", "ffmpeg.exe")
+    if ffmpeg:
+        with tempfile.TemporaryDirectory() as td:
+            out_png = Path(td) / "conv.png"
+            proc = subprocess.run(
+                [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(image_path), "-frames:v", "1", str(out_png)],
+                capture_output=True,
+                timeout=30,
+            )
+            if proc.returncode == 0 and out_png.is_file():
+                return out_png.read_bytes(), png_name, "image/png"
+
+    mime_type = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+    return image_path.read_bytes(), safe_name, mime_type
+
+
 def _upload_image(server: str, image_path: Path, subfolder: str = "batch_input") -> str:
     boundary = f"----ComfyBatch{uuid.uuid4().hex}"
-    safe_name = image_path.name.replace('"', "_").replace("\r", "").replace("\n", "")
-    mime_type = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
-    file_bytes = image_path.read_bytes()
+    file_bytes, safe_name, mime_type = _read_image_for_comfy(image_path)
     parts = [
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="subfolder"\r\n\r\n{subfolder}\r\n'.encode("utf-8"),
@@ -347,6 +409,7 @@ def import_to_post_comfy(target_path: Path, filename: str, data: bytes) -> dict:
             "size": len(data),
             "mtime": mtime_ns,
             "is_comfy": True,
+            "source_path": str(target_path),
         },
     }
 
@@ -376,20 +439,91 @@ def _save_output_to_post(
     return candidate
 
 
+def _step_alpha_label(idx: int) -> str:
+    if 1 <= idx <= 26:
+        return f"提示词 {chr(64 + idx)}"
+    return f"提示词 {idx}"
+
+
+def _normalize_prompt_steps(
+    prompts: list[dict] | None,
+    prompt: str = "",
+    preset_name: str = "",
+) -> list[dict]:
+    if isinstance(prompts, list) and len(prompts) > 0:
+        steps: list[dict] = []
+        multi = len(prompts) > 1
+        for idx, raw in enumerate(prompts, start=1):
+            if isinstance(raw, str):
+                p_text = raw.strip()
+                p_name = ""
+            elif isinstance(raw, dict):
+                p_text = str(raw.get("prompt") or "").strip()
+                p_name = str(raw.get("preset_name") or "").strip()
+            else:
+                raise ValueError(f"第 {idx} 组提示词格式无效")
+            if multi and not p_text:
+                raise ValueError(f"{_step_alpha_label(idx)} 内容不能为空，请填写或移除该步骤")
+            label = p_name or _step_alpha_label(idx)
+            steps.append({
+                "prompt": p_text,
+                "preset_name": p_name,
+                "label": label,
+            })
+        return steps
+
+    p_text = (prompt or "").strip()
+    p_name = (preset_name or "").strip()
+    return [{
+        "prompt": p_text,
+        "preset_name": p_name,
+        "label": p_name or "提示词 A",
+    }]
+
+
 def get_status(server: str = "") -> dict:
+    now = time.monotonic()
     with _lock:
+        started_at = _state["started_at"]
+        ended_at = _state["ended_at"]
+        cur_started_at = _state["current_started_at"]
+        timings = [dict(t) for t in _state["timings"]]
+        running = _state["running"]
+        total_elapsed = (
+            round(max(0.0, (now if running else (ended_at or now)) - started_at), 2)
+            if started_at > 0
+            else 0.0
+        )
+        current_elapsed = (
+            round(max(0.0, now - cur_started_at), 2)
+            if running and cur_started_at > 0
+            else 0.0
+        )
+        done_timings = [t["elapsed"] for t in timings if t.get("status") == "done"]
+        avg_elapsed = round(sum(done_timings) / len(done_timings), 2) if done_timings else 0.0
         snap = {
             "ok": True,
-            "running": _state["running"],
+            "running": running,
             "total": _state["total"],
             "done": _state["done"],
+            "total_files": _state["total_files"],
+            "round_total": _state["round_total"],
+            "round_index": _state["round_index"],
+            "round_label": _state["round_label"],
+            "round_done": _state["round_done"],
             "current_file": _state["current_file"],
             "workflow": _state["workflow"],
             "server": _state["server"],
             "prefix": _state["prefix"],
             "prompt": _state["prompt"],
+            "prompts": [dict(s) for s in _state["prompts"]],
+            "chain_outputs": _state["chain_outputs"],
             "error": _state["error"],
             "logs": list(_state["logs"]),
+            "total_elapsed": total_elapsed,
+            "current_elapsed": current_elapsed,
+            "avg_elapsed": avg_elapsed,
+            "timings": timings,
         }
     srv = (server or snap["server"] or DEFAULT_SERVER).strip()
     q = get_queue_status(srv)
@@ -407,14 +541,16 @@ def start_batch(
     prefix: str = "",
     prompt: str = "",
     preset_name: str = "",
+    prompts: list[dict] | None = None,
+    chain_outputs: bool = False,
 ) -> dict:
     wf_path = Path((workflow or DEFAULT_WORKFLOW).strip())
     try:
         srv = _normalize_server((server or DEFAULT_SERVER).strip())
+        steps = _normalize_prompt_steps(prompts, prompt=prompt, preset_name=preset_name)
     except ValueError as exc:
         return {"ok": False, "message": str(exc)}
     out_prefix = (prefix or DEFAULT_PREFIX).strip()
-    prompt_str = (prompt or "").strip()
 
     if not wf_path.exists():
         return {"ok": False, "message": f"找不到工作流文件：{wf_path}"}
@@ -437,28 +573,44 @@ def start_batch(
     if q[0] > 0 or q[1] > 0:
         return {"ok": False, "message": f"ComfyUI 正在执行任务（运行中 {q[0]} / 排队中 {q[1]}），请稍后再试"}
 
+    round_total = len(steps)
+    total_files = len(valid_paths)
+    total_tasks = total_files * round_total
+    chain = bool(chain_outputs)
+
     with _lock:
         if _state["running"]:
             return {"ok": False, "message": "已有批处理任务正在运行中"}
         _stop_event.clear()
         _state.update({
             "running": True,
-            "total": len(valid_paths),
+            "total": total_tasks,
             "done": 0,
+            "total_files": total_files,
+            "round_total": round_total,
+            "round_index": 1,
+            "round_label": steps[0]["label"],
+            "round_done": 0,
             "current_file": "",
             "workflow": str(wf_path),
             "server": srv,
             "prefix": out_prefix,
-            "prompt": prompt_str,
+            "prompt": steps[0]["prompt"],
+            "prompts": [dict(s) for s in steps],
+            "chain_outputs": chain,
             "error": "",
             "logs": [],
+            "started_at": time.monotonic(),
+            "ended_at": 0.0,
+            "current_started_at": 0.0,
+            "timings": [],
         })
         state.set_comfy_running(True)
 
     try:
         threading.Thread(
             target=_worker,
-            args=(wf_path, valid_paths, srv, out_prefix, prompt_str, (preset_name or "").strip()),
+            args=(wf_path, valid_paths, srv, out_prefix, steps, chain),
             daemon=True,
         ).start()
     except Exception:
@@ -466,7 +618,7 @@ def start_batch(
             _state["running"] = False
         state.set_comfy_running(False)
         raise
-    return {"ok": True, "total": len(valid_paths)}
+    return {"ok": True, "total": total_tasks, "total_files": total_files, "rounds": round_total}
 
 
 def stop_batch() -> dict:
@@ -484,8 +636,8 @@ def _worker(
     files: list[Path],
     server: str,
     prefix: str,
-    prompt_str: str,
-    preset_name: str = "",
+    steps: list[dict],
+    chain_outputs: bool = False,
 ) -> None:
     try:
         base_wf = json.loads(wf_path.read_text(encoding="utf-8"))
@@ -493,56 +645,148 @@ def _worker(
             raise KeyError(f"工作流中未找到 LoadImage 节点 {LOAD_IMAGE_NODE_ID}")
 
         client_id = f"xingtu_{uuid.uuid4().hex[:8]}"
-        total = len(files)
-        _append_log(f"开始批量处理 {total} 张图片 -> {server}")
+        round_total = len(steps)
+        total_tasks = len(files) * round_total
+        if round_total > 1:
+            mode_txt = "串联上一轮输出" if chain_outputs else "同一组原图依次处理"
+            _append_log(
+                f"开始多轮批处理（{mode_txt}）：{len(files)} 张图片 × {round_total} 组提示词（共 {total_tasks} 次）-> {server}"
+            )
+        else:
+            _append_log(f"开始批量处理 {len(files)} 张图片 -> {server}")
 
-        for idx, img_path in enumerate(files, start=1):
+        current_inputs = list(files)
+        global_done = 0
+
+        for r_idx, step in enumerate(steps, start=1):
             if _stop_event.is_set():
-                _append_log("已手动停止剩余任务。")
+                break
+            if not current_inputs:
+                _append_log(f"[第 {r_idx}/{round_total} 轮] 没有可处理的输入图片，结束后续步骤")
                 break
 
+            prompt_str = step.get("prompt") or ""
+            preset_name = step.get("preset_name") or ""
+            round_label = step.get("label") or _step_alpha_label(r_idx)
+            save_tag = preset_name or (f"step{r_idx}" if round_total > 1 else "")
+
             with _lock:
-                _state["current_file"] = img_path.name
+                _state["round_index"] = r_idx
+                _state["round_label"] = round_label
+                _state["round_done"] = 0
+                _state["prompt"] = prompt_str
 
-            t0 = time.time()
-            _append_log(f"[{idx}/{total}] 上传并提交: {img_path.name}")
-            uploaded_ref = _upload_image(server, img_path)
+            if round_total > 1:
+                _append_log(f"--- 第 {r_idx}/{round_total} 轮：{round_label}（{len(current_inputs)} 张）---")
 
-            wf = copy.deepcopy(base_wf)
-            wf[LOAD_IMAGE_NODE_ID]["inputs"]["image"] = uploaded_ref
-            if PROMPT_NODE_ID in wf and prompt_str:
-                wf[PROMPT_NODE_ID]["inputs"]["value"] = prompt_str
-            if SEED_NODE_ID in wf:
-                wf[SEED_NODE_ID]["inputs"]["seed"] = random.randint(1, 2**31 - 1)
-            if SAVE_IMAGE_NODE_ID in wf and prefix:
-                wf[SAVE_IMAGE_NODE_ID]["inputs"]["filename_prefix"] = f"{prefix}/{img_path.stem}"
+            round_len = len(current_inputs)
+            next_inputs: list[Path] = []
 
-            prompt_id = _queue_prompt(server, wf, client_id)
-            history_entry = _wait_for_completion(server, prompt_id)
-            out_images = _extract_output_images(history_entry)
-            if not out_images:
-                raise RuntimeError(f"ComfyUI 未返回输出图片（prompt_id={prompt_id}）")
+            for f_idx, img_path in enumerate(current_inputs, start=1):
+                if _stop_event.is_set():
+                    break
 
-            saved_names: list[str] = []
-            for img_meta in out_images:
-                img_bytes = _download_output_image(server, img_meta)
-                saved_path = _save_output_to_post(img_path, img_meta, img_bytes, preset_name=preset_name)
-                saved_names.append(saved_path.name)
-            state.invalidate_library()
+                t0 = time.monotonic()
+                global_idx = global_done + 1
+                with _lock:
+                    _state["current_file"] = img_path.name
+                    _state["current_started_at"] = t0
 
-            elapsed = time.time() - t0
-            with _lock:
-                _state["done"] = idx
-            _append_log(f"[{idx}/{total}] 完成并归入子画廊: {', '.join(saved_names)} (耗时 {elapsed:.1f}s)")
+                prefix_log = f"[{r_idx}/{round_total}·{f_idx}/{round_len}]" if round_total > 1 else f"[{f_idx}/{round_len}]"
+                _append_log(f"{prefix_log} 上传并提交: {img_path.name}")
+                uploaded_ref = _upload_image(server, img_path)
 
-        if not _stop_event.is_set():
-            _append_log(f"全部完成！结果已归入画廊作品子画廊（{config.COMFY_DIR}/）。")
+                wf = copy.deepcopy(base_wf)
+                wf[LOAD_IMAGE_NODE_ID]["inputs"]["image"] = uploaded_ref
+                if PROMPT_NODE_ID in wf and prompt_str:
+                    wf[PROMPT_NODE_ID]["inputs"]["value"] = prompt_str
+                if SEED_NODE_ID in wf:
+                    wf[SEED_NODE_ID]["inputs"]["seed"] = random.randint(1, 2**31 - 1)
+                if SAVE_IMAGE_NODE_ID in wf and prefix:
+                    wf[SAVE_IMAGE_NODE_ID]["inputs"]["filename_prefix"] = f"{prefix}/{img_path.stem}"
+
+                prompt_id = _queue_prompt(server, wf, client_id)
+                history_entry = _wait_for_completion(server, prompt_id)
+                out_images = _extract_output_images(history_entry)
+                if not out_images:
+                    raise RuntimeError(f"ComfyUI 未返回输出图片（prompt_id={prompt_id}）")
+
+                saved_names: list[str] = []
+                for img_meta in out_images:
+                    img_bytes = _download_output_image(server, img_meta)
+                    saved_path = _save_output_to_post(img_path, img_meta, img_bytes, preset_name=save_tag)
+                    saved_names.append(saved_path.name)
+                    if chain_outputs:
+                        next_inputs.append(saved_path)
+                state.invalidate_library()
+
+                elapsed = time.monotonic() - t0
+                global_done = global_idx
+                with _lock:
+                    _state["done"] = global_done
+                    _state["round_done"] = f_idx
+                    _state["current_started_at"] = 0.0
+                    _state["timings"].append({
+                        "index": global_idx,
+                        "round": r_idx,
+                        "round_total": round_total,
+                        "round_label": round_label,
+                        "file": img_path.name,
+                        "elapsed": round(elapsed, 2),
+                        "status": "done",
+                    })
+                _append_log(
+                    f"{prefix_log} 完成并归入子画廊: {', '.join(saved_names)} (耗时 {_format_duration(elapsed)})"
+                )
+
+            if chain_outputs and not _stop_event.is_set():
+                current_inputs = next_inputs
+                remaining_rounds = round_total - r_idx
+                if remaining_rounds > 0:
+                    with _lock:
+                        _state["total"] = global_done + len(current_inputs) * remaining_rounds
+
+        end_ts = time.monotonic()
+        with _lock:
+            _state["ended_at"] = end_ts
+            total_tasks = _state["total"]
+            total_elapsed = max(0.0, end_ts - _state["started_at"]) if _state["started_at"] > 0 else 0.0
+            done_timings = [t["elapsed"] for t in _state["timings"] if t.get("status") == "done"]
+            done_cnt = len(done_timings)
+            avg_elapsed = (sum(done_timings) / done_cnt) if done_cnt else 0.0
+
+        if _stop_event.is_set():
+            if done_cnt > 0:
+                _append_log(
+                    f"已手动停止剩余任务。已完成 {done_cnt}/{total_tasks} 次，总耗时 {_format_duration(total_elapsed)}，平均单张 {_format_duration(avg_elapsed)}。"
+                )
+            else:
+                _append_log(f"已手动停止剩余任务（耗时 {_format_duration(total_elapsed)}）。")
+        else:
+            _append_log(
+                f"全部完成！共 {done_cnt} 次处理，总耗时 {_format_duration(total_elapsed)}，平均单张 {_format_duration(avg_elapsed)}。结果已归入画廊作品子画廊（{config.COMFY_DIR}/）。"
+            )
     except Exception as exc:
+        now = time.monotonic()
         with _lock:
             _state["error"] = str(exc)
+            if _state["current_file"] and _state["current_started_at"] > 0:
+                _state["timings"].append({
+                    "index": _state["done"] + 1,
+                    "round": _state["round_index"],
+                    "round_total": _state["round_total"],
+                    "round_label": _state["round_label"],
+                    "file": _state["current_file"],
+                    "elapsed": round(max(0.0, now - _state["current_started_at"]), 2),
+                    "status": "error",
+                })
         _append_log(f"[错误] {exc}")
     finally:
+        end_ts = time.monotonic()
         with _lock:
             _state["running"] = False
             _state["current_file"] = ""
+            _state["current_started_at"] = 0.0
+            if _state["started_at"] > 0 and _state["ended_at"] == 0.0:
+                _state["ended_at"] = end_ts
         state.set_comfy_running(False)

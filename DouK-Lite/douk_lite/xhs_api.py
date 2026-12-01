@@ -388,7 +388,7 @@ def _extract_image_urls(note_card):
     return img_urls, live_urls
 
 
-def normalize_xhs_note(note_card, user_id_hint=""):
+def normalize_xhs_note(note_card, user_id_hint="", nickname_hint=""):
     """把小红书 feed / __INITIAL_STATE__ 笔记转成 DouK-Lite 统一作品格式。"""
     if not isinstance(note_card, dict):
         return None
@@ -398,7 +398,7 @@ def normalize_xhs_note(note_card, user_id_hint=""):
 
     user = note_card.get("user") if isinstance(note_card.get("user"), dict) else {}
     uid = str(user.get("user_id") or user.get("userId") or user_id_hint or "").strip()
-    nickname = str(user.get("nickname") or user.get("nick_name") or user.get("nickName") or "").strip()
+    nickname = str(user.get("nickname") or user.get("nick_name") or user.get("nickName") or nickname_hint or "").strip()
 
     title = str(note_card.get("title") or note_card.get("display_title") or "").strip()
     body_desc = str(note_card.get("desc") or "").strip()
@@ -448,7 +448,7 @@ def normalize_xhs_note(note_card, user_id_hint=""):
     }
 
 
-def _fetch_note_from_html(note_id, target_url, raw_cookie=""):
+def _fetch_note_from_html(note_id, target_url, raw_cookie="", user_id_hint="", nickname_hint=""):
     """当未登录或 feed 接口受限时，尝试从网页 HTML __INITIAL_STATE__ 读取单篇笔记。"""
     url = target_url or f"{XHS_WEB}/explore/{note_id}"
     _, cookie_str, _ = _ensure_cookies(raw_cookie)
@@ -471,10 +471,18 @@ def _fetch_note_from_html(note_id, target_url, raw_cookie=""):
     if not isinstance(entry, dict) and detail_map:
         entry = next(iter(detail_map.values()), {})
     note = (entry or {}).get("note") if isinstance(entry, dict) else None
-    return normalize_xhs_note(note) if isinstance(note, dict) else None
+    return normalize_xhs_note(note, user_id_hint=user_id_hint, nickname_hint=nickname_hint) if isinstance(note, dict) else None
 
 
-def fetch_note_detail(note_id, xsec_token="", xsec_source="pc_user", raw_cookie="", target_url=""):
+def fetch_note_detail(
+    note_id,
+    xsec_token="",
+    xsec_source="pc_user",
+    raw_cookie="",
+    target_url="",
+    user_id_hint="",
+    nickname_hint="",
+):
     """调用 /api/sns/web/v1/feed 获取笔记完整信息；必要时回退 HTML。"""
     payload = {
         "source_note_id": note_id,
@@ -489,11 +497,17 @@ def fetch_note_detail(note_id, xsec_token="", xsec_source="pc_user", raw_cookie=
         if items and isinstance(items[0], dict):
             note_card = items[0].get("note_card") or items[0].get("noteCard")
             if isinstance(note_card, dict):
-                return normalize_xhs_note(note_card)
+                return normalize_xhs_note(note_card, user_id_hint=user_id_hint, nickname_hint=nickname_hint)
 
     if target_url:
         try:
-            fallback = _fetch_note_from_html(note_id, target_url, raw_cookie)
+            fallback = _fetch_note_from_html(
+                note_id,
+                target_url,
+                raw_cookie,
+                user_id_hint=user_id_hint,
+                nickname_hint=nickname_hint,
+            )
             if fallback:
                 return fallback
         except Exception:
@@ -578,7 +592,19 @@ def run_xhs_account_job(job, target, tab="post", recent_days=0):
     if recent_days:
         cutoff_ts = int((datetime.now() - timedelta(days=recent_days)).timestamp())
 
+    def _backfill_author(it, card_nick=""):
+        if not isinstance(it, dict):
+            return
+        if not it.get("uid") and user_id:
+            it["uid"] = user_id
+        if not it.get("sec_uid") and sec_uid:
+            it["sec_uid"] = sec_uid
+        if not it.get("nickname") and (card_nick or nickname):
+            it["nickname"] = card_nick or nickname
+
     def finish(reason, complete=False):
+        for it in items:
+            _backfill_author(it)
         items.sort(key=lambda x: x.get("create_timestamp") or 0, reverse=True)
         out = [x for x in items if (x.get("create_timestamp") or 0) >= cutoff_ts] if cutoff_ts else items
         if items:
@@ -659,10 +685,17 @@ def run_xhs_account_job(job, target, tab="post", recent_days=0):
                 break
             nid = str(card.get("note_id") or "").strip()
             ntoken = str(card.get("xsec_token") or xsec_token or "")
+            card_user = card.get("user") if isinstance(card.get("user"), dict) else {}
+            card_nick = str(card_user.get("nickname") or card_user.get("nick_name") or "").strip()
             job["phase"] = f"第 {page} 页：正在解析作品详情 {idx}/{len(new_notes)}…"
             try:
                 it = fetch_note_detail(
-                    nid, xsec_token=ntoken, xsec_source="pc_user", raw_cookie=raw_cookie,
+                    nid,
+                    xsec_token=ntoken,
+                    xsec_source="pc_user",
+                    raw_cookie=raw_cookie,
+                    user_id_hint=user_id,
+                    nickname_hint=card_nick or nickname,
                 )
             except Exception as exc:
                 config.get_logger().warning("小红书笔记 %s 详情失败: %s", nid, exc)
@@ -672,6 +705,7 @@ def run_xhs_account_job(job, target, tab="post", recent_days=0):
                 if not nickname and it["nickname"]:
                     nickname = it["nickname"]
                     job["nickname"] = nickname
+                _backfill_author(it, card_nick)
                 known[it["id"]] = it
                 items.append(it)
                 fetched_this_page += 1

@@ -363,6 +363,18 @@ class Handler(BaseHTTPRequestHandler):
                 },
             })
 
+        if path == "/api/cookies/export":
+            bundle = config.export_cookies_bundle()
+            raw = json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="douk-cookies.json"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
         if path == "/api/job":
             jid = (query.get("id") or [""])[0]
             job = state.get_job_snapshot(jid)
@@ -986,6 +998,22 @@ class Handler(BaseHTTPRequestHandler):
                     "x_cookie_info": {"count": len(x_dict), "has_login": bool(x_dict.get("auth_token") and x_dict.get("ct0"))},
                 })
 
+            if path == "/api/cookies/import":
+                payload = body
+                if isinstance(body, dict) and isinstance(body.get("content"), str) and "cookies" not in body:
+                    try:
+                        payload = json.loads(body["content"])
+                    except Exception as exc:
+                        return self._json({"ok": False, "message": f"Cookie 文件 JSON 解析失败：{exc}"})
+                res = config.import_cookies_bundle(
+                    payload,
+                    format_cookie_fn=xhs_api.format_cookie_header,
+                    parse_cookie_fn=xhs_api.parse_cookie_dict,
+                )
+                if res.get("ok"):
+                    state.invalidate_library()
+                return self._json(res)
+
             if path == "/api/post/delete":
                 paths = body.get("paths") or body.get("files") or []
                 if not isinstance(paths, list) or not paths:
@@ -1027,6 +1055,17 @@ class Handler(BaseHTTPRequestHandler):
                     creators = [c for c in douk_api.load_creators() if c.get("sec_uid") != sec]
                     douk_api.save_creators(creators)
                 return self._json({"ok": True, "count": len(creators)})
+
+            if path == "/api/creators/delete_gallery":
+                cfg = config.load_config()
+                active_root = Path(cfg.get("root") or config.VOLUME_DIR).resolve()
+                res = gallery.delete_creator_gallery(
+                    active_root,
+                    group=(body.get("group") or "").strip(),
+                    sec_uid=(body.get("sec_uid") or "").strip(),
+                    folder=(body.get("folder") or "").strip(),
+                )
+                return self._json(res)
 
             if path == "/api/creators/remark":
                 sec = (body.get("sec_uid") or "").strip()
@@ -1070,6 +1109,53 @@ class Handler(BaseHTTPRequestHandler):
                     douk_api.save_creators(creators)
                 state.invalidate_library()
                 return self._json({"ok": True, "remark": remark})
+
+            if path == "/api/creators/cover":
+                sec = (body.get("sec_uid") or "").strip()
+                folder = (body.get("folder") or "").strip()
+                nickname = (body.get("nickname") or "").strip()
+                uid = (body.get("uid") or "").strip()
+                group_name = (body.get("group") or "").strip()
+                cover = str(body.get("cover") or "").strip()
+                if not sec and not folder and not group_name:
+                    return self._json({"ok": False, "message": "缺少博主标识"})
+                if cover:
+                    cp = Path(cover)
+                    if not cp.is_file() or cp.suffix.lower() not in config.IMAGE_EXT:
+                        return self._json({"ok": False, "message": "封面文件不存在或不是图片格式"})
+                    cover = str(cp)
+                with state._creators_lock:
+                    creators = douk_api.load_creators()
+                    group_hits = (
+                        [c for c in creators if str(c.get("group") or "").strip() == group_name]
+                        if group_name else []
+                    )
+                    if group_hits:
+                        for c in group_hits:
+                            if cover:
+                                c["custom_cover"] = cover
+                            else:
+                                c.pop("custom_cover", None)
+                    else:
+                        entry = None
+                        if sec:
+                            entry = next((c for c in creators if c.get("sec_uid") == sec), None)
+                        if entry is None and folder:
+                            entry = next((c for c in creators if Path(c.get("folder") or "").name == folder), None)
+                        if entry is None:
+                            entry = {
+                                "sec_uid": sec, "uid": uid, "nickname": nickname,
+                                "folder": folder, "first_seen": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                "downloads": 0,
+                            }
+                            creators.append(entry)
+                        if cover:
+                            entry["custom_cover"] = cover
+                        else:
+                            entry.pop("custom_cover", None)
+                    douk_api.save_creators(creators)
+                state.invalidate_library()
+                return self._json({"ok": True, "cover": cover})
 
             if path == "/api/creators/link":
                 group_name = str(body.get("group") or "").strip()[:80]
@@ -1308,6 +1394,8 @@ class Handler(BaseHTTPRequestHandler):
                     prefix=body.get("prefix") or "",
                     prompt=body.get("prompt") or "",
                     preset_name=body.get("preset_name") or "",
+                    prompts=body.get("prompts"),
+                    chain_outputs=bool(body.get("chain_outputs", False)),
                 )
                 return self._json(res)
 

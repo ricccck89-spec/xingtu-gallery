@@ -68,6 +68,15 @@
           <span class="nav-label">工具</span>
           <span class="nav-count" id="navLiveCount" hidden>0</span>
         </button>
+        <button class="nav-item" data-view="comfy" type="button">
+          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3.5" width="6" height="5.5" rx="1.2"/>
+            <rect x="11" y="11" width="6" height="5.5" rx="1.2"/>
+            <path d="M9 6.25h3.5A1.5 1.5 0 0 1 14 7.75V11M6 9v3.25A1.5 1.5 0 0 0 7.5 13.75H11"/>
+          </svg>
+          <span class="nav-label">ComfyUI</span>
+          <span class="nav-count" id="navComfyCount" hidden>0</span>
+        </button>
       </nav>
 
       <div class="rail-block">
@@ -197,10 +206,6 @@
           <span>返回画廊</span>
         </button>
         <div class="actions">
-          <button class="ghost" id="libLinkAccounts" type="button">关联账号</button>
-          <button class="ghost" id="libDedupScan" type="button">查重审查</button>
-          <button class="ghost" id="libRemark" type="button">备注</button>
-          <button class="ghost" id="libFolder" type="button">打开文件夹</button>
           <button class="ghost" id="libRefresh" type="button">刷新</button>
           <button class="primary" id="libNewest" type="button">下载最新作品</button>
         </div>
@@ -247,6 +252,14 @@
               <option value="most">文件最多</option>
             </select>
           </div>
+        </div>
+
+        <div class="lib-comfy-bar" id="libComfyBar" hidden>
+          <div class="lib-comfy-bar-info">
+            <span class="lib-comfy-badge">隐藏画廊</span>
+            <span class="meta" id="libComfyCount">ComfyUI 生成图 · 共 0 张</span>
+          </div>
+          <button class="ghost mini-action" id="libComfyExitBtn" type="button">返回作品画廊</button>
         </div>
 
         <div class="post-grid" id="postGrid"></div>
@@ -755,6 +768,97 @@
         </div>
       </section>
     </section>
+
+    <!-- ============ ComfyUI 批处理工作台 ============ -->
+    <section class="view" id="viewComfy" hidden>
+      <header class="view-head">
+        <div>
+          <h1>ComfyUI 批处理</h1>
+          <p class="view-sub">对同一组已选照片依次运行多组提示词，完成后自动归入对应作品的「工作流子画廊」</p>
+        </div>
+        <div class="comfy-head-actions">
+          <span class="comfy-conn-badge" id="comfyConnBadge">未连接</span>
+          <button class="ghost" id="comfyGoPickBtn" type="button">去画廊选图</button>
+        </div>
+      </header>
+
+      <div class="comfy-workspace">
+        <section class="comfy-panel comfy-queue-pane" aria-label="待处理图片队列">
+          <div class="comfy-panel-head">
+            <div class="comfy-panel-title">
+              <h2>待处理照片</h2>
+              <span class="num comfy-count-pill" id="comfyDlgCount">已选 0 张图片</span>
+            </div>
+            <button class="ghost mini-action" id="comfyDlgClear" type="button">清空列表</button>
+          </div>
+          <div class="comfy-thumb-grid" id="comfyThumbStrip"></div>
+        </section>
+
+        <section class="comfy-panel comfy-work-pane" aria-label="提示词队列与运行控制">
+          <div class="comfy-panel-head">
+            <div class="comfy-panel-title">
+              <h2>提示词队列</h2>
+              <span class="meta" id="comfyPlanSummary">1 组提示词</span>
+            </div>
+            <button class="ghost mini-action" id="comfyAddStepBtn" type="button">+ 添加提示词</button>
+          </div>
+
+          <div class="comfy-steps-list" id="comfyStepsList"></div>
+
+          <label class="comfy-chain-opt">
+            <input type="checkbox" id="comfyChainOutputs">
+            <span>串联模式：把上一组提示词的生成图作为下一组输入（不勾选则每组都处理同一组原图）</span>
+          </label>
+
+          <details class="comfy-advanced">
+            <summary>高级设置（输出目录 / 服务地址 / 工作流）</summary>
+            <div class="comfy-advanced-body">
+              <div class="comfy-grid2">
+                <label class="field">
+                  <span>ComfyUI 临时子目录（自动归入作品子画廊）</span>
+                  <input id="comfyPrefix" type="text" value="QW21_batch">
+                </label>
+                <label class="field">
+                  <span>ComfyUI 地址</span>
+                  <input id="comfyServer" type="text" value="http://127.0.0.1:8188">
+                </label>
+              </div>
+              <label class="field">
+                <span>工作流 JSON 路径</span>
+                <input id="comfyWorkflow" type="text" spellcheck="false">
+              </label>
+            </div>
+          </details>
+
+          <div class="comfy-run-bar">
+            <button class="ghost danger" id="comfyStopBtn" type="button" hidden>停止（跑完当前张后停）</button>
+            <button class="primary" id="comfyStartBtn" type="button">开始批处理</button>
+          </div>
+
+          <div class="comfy-prog-wrap">
+            <div class="comfy-prog-track"><div class="comfy-prog-fill" id="comfyProgFill"></div></div>
+            <p class="meta" id="comfyStatusText">就绪</p>
+            <div class="comfy-stats" id="comfyStats" hidden>
+              <div class="comfy-stat">
+                <span class="comfy-stat-label">总耗时</span>
+                <span class="comfy-stat-val num" id="comfyTotalTime">--</span>
+              </div>
+              <div class="comfy-stat">
+                <span class="comfy-stat-label">平均单张</span>
+                <span class="comfy-stat-val num" id="comfyAvgTime">--</span>
+              </div>
+              <div class="comfy-stat">
+                <span class="comfy-stat-label">当前张</span>
+                <span class="comfy-stat-val num" id="comfyCurTime">--</span>
+              </div>
+            </div>
+            <div class="comfy-timings" id="comfyTimings" hidden></div>
+          </div>
+
+          <pre class="comfy-log" id="comfyLog"></pre>
+        </section>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -840,6 +944,17 @@
 
       <div id="settingsCookiesPane" class="settings-pane" hidden>
         <p class="settings-cookie-tip">在对应网站登录后，支持直接粘贴 F12 Cookie 表格、Cookie-Editor JSON、Netscape 或 <code>key=value; ...</code> 字符串，保存时自动格式化。</p>
+        <div class="cookie-transfer-bar">
+          <div class="cookie-transfer-info">
+            <strong>Cookie 配置文件迁移 / 备份（含抖音、小红书、微博、INS、X）</strong>
+            <small id="douyinCookieStatus">抖音 Cookie：读取中…</small>
+          </div>
+          <div class="cookie-transfer-actions">
+            <input id="cookieFileInput" type="file" accept=".json,application/json" hidden>
+            <button class="mini" id="importCookiesBtn" type="button">从文件导入</button>
+            <button class="mini" id="exportCookiesBtn" type="button">导出配置文件</button>
+          </div>
+        </div>
         <div class="cookie-grid">
           <div class="cookie-card">
             <div class="cookie-card-head">
@@ -954,8 +1069,7 @@
         <p class="meta" id="viewerMeta"></p>
       </div>
       <div class="actions">
-        <button class="ghost" id="viewerComfyToggle" type="button"
-                title="查看或管理该作品的 ComfyUI 工作流成品">工作流子画廊 (0)</button>
+        <select id="viewerCompareSelect" class="select viewer-compare-select" aria-label="选择对比的工作流成品" hidden></select>
         <button class="ghost" id="viewerAddComfy" type="button" hidden
                 title="把当前这张图片加入 ComfyUI 批处理列表">加入批处理</button>
         <button class="ghost" id="viewerExtract" type="button" hidden
@@ -1011,72 +1125,32 @@
   </div>
 </dialog>
 
+<dialog id="coverPickerDialog" class="settings cover-picker-dialog">
+  <div class="settings-body cover-picker-body">
+    <header class="settings-head">
+      <div>
+        <h2>选择博主封面</h2>
+        <p class="meta" id="coverPickerMeta">从当前博主的作品照片里挑一张作为画廊封面</p>
+      </div>
+      <div class="actions">
+        <button class="ghost" id="coverPickerReset" type="button">恢复默认</button>
+        <button class="ghost viewer-close-btn" id="coverPickerClose" type="button" title="关闭 (Esc)" aria-label="关闭">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+    </header>
+    <div class="cover-picker-grid" id="coverPickerGrid"></div>
+  </div>
+</dialog>
+
 <div class="comfy-bar" id="comfyPickBar" hidden>
   <span class="comfy-bar-count num" id="comfyPickCount">已选 0 张图片</span>
   <div class="comfy-bar-actions">
     <button class="ghost" id="comfyPickClear" type="button">清空</button>
     <button class="ghost" id="comfyPickExit" type="button">退出选图</button>
-    <button class="primary" id="comfyOpenDialog" type="button">ComfyUI 批处理 →</button>
+    <button class="primary" id="comfyOpenDialog" type="button">进入批处理工作台 →</button>
   </div>
 </div>
-
-<dialog id="comfyDialog" class="settings comfy-dialog">
-  <div class="settings-body comfy-form">
-    <h2>ComfyUI 批量图片处理</h2>
-
-    <div class="comfy-sel-head">
-      <span class="num" id="comfyDlgCount">已选 0 张图片</span>
-      <button class="ghost mini-action" id="comfyDlgClear" type="button">清空列表</button>
-    </div>
-    <div class="comfy-thumb-strip" id="comfyThumbStrip"></div>
-
-    <div class="comfy-preset-bar">
-      <select id="comfyPresetSelect" class="select" aria-label="提示词预设">
-        <option value="">选择提示词预设…</option>
-      </select>
-      <button class="ghost mini-action" id="comfyPresetSaveBtn" type="button">存为预设</button>
-      <button class="ghost mini-action danger" id="comfyPresetDelBtn" type="button">删除预设</button>
-    </div>
-
-    <label class="field">
-      <span>提示词</span>
-      <textarea id="comfyPrompt" class="field-textarea" rows="4" spellcheck="false" placeholder="输入处理提示词…"></textarea>
-    </label>
-
-    <div class="comfy-prog-wrap">
-      <div class="comfy-prog-track"><div class="comfy-prog-fill" id="comfyProgFill"></div></div>
-      <p class="meta" id="comfyStatusText">就绪</p>
-    </div>
-
-    <pre class="comfy-log" id="comfyLog"></pre>
-
-    <details class="comfy-advanced">
-      <summary>高级设置（输出目录 / 服务地址 / 工作流）</summary>
-      <div class="comfy-advanced-body">
-        <div class="comfy-grid2">
-          <label class="field">
-            <span>ComfyUI 临时子目录（自动归入作品子画廊）</span>
-            <input id="comfyPrefix" type="text" value="QW21_batch">
-          </label>
-          <label class="field">
-            <span>ComfyUI 地址</span>
-            <input id="comfyServer" type="text" value="http://127.0.0.1:8188">
-          </label>
-        </div>
-        <label class="field">
-          <span>工作流 JSON 路径</span>
-          <input id="comfyWorkflow" type="text" spellcheck="false">
-        </label>
-      </div>
-    </details>
-
-    <div class="settings-foot">
-      <button class="ghost" id="comfyDlgClose" type="button">关闭</button>
-      <button class="ghost danger" id="comfyStopBtn" type="button" hidden>停止（跑完当前张后停）</button>
-      <button class="primary" id="comfyStartBtn" type="button">开始批处理</button>
-    </div>
-  </div>
-</dialog>
 
 <dialog id="linkAccountsDialog" class="modal-dialog">
   <div class="settings-body">

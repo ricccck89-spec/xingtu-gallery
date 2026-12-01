@@ -234,6 +234,27 @@ def _pick_video_url(media_info, high_quality=True):
     return ""
 
 
+def _is_target_weibo_post(raw, target_uid):
+    """过滤微博主页流中混入的他人点赞/推荐/推广/快转等非博主本人博文。"""
+    if not isinstance(raw, dict):
+        return False
+    if raw.get("promotion"):
+        return False
+    title_obj = raw.get("title")
+    title_text = str(
+        title_obj.get("text") if isinstance(title_obj, dict) else (title_obj or "")
+    ).strip()
+    if title_text and any(k in title_text for k in ("赞过", "推荐", "快转")):
+        return False
+    target_uid = str(target_uid or "").strip()
+    if target_uid:
+        user = raw.get("user") if isinstance(raw.get("user"), dict) else {}
+        raw_uid = str(user.get("idstr") or user.get("id") or "").strip()
+        if raw_uid and raw_uid != target_uid:
+            return False
+    return True
+
+
 def normalize_weibo_item(raw, fallback_user=None, allow_retweet=False, high_quality=True):
     """把微博 ajax 接口返回的原始帖子转成 DouK-Lite 统一作品字典。"""
     if not isinstance(raw, dict):
@@ -561,6 +582,8 @@ def run_weibo_account_job(job, target, tab="post", recent_days=0):
         fresh = 0
         non_pinned_min_ts = 0
         for raw in raw_list:
+            if not _is_target_weibo_post(raw, uid):
+                continue
             it = normalize_weibo_item(raw, fallback_user=fallback_user, allow_retweet=False, high_quality=high_quality)
             if it and it.get("id"):
                 if it.get("nickname") and not nickname:
@@ -666,6 +689,8 @@ def fetch_weibo_user_preview(uid, page=1, since_id=""):
         data = resp.get("data") or {}
         raw_list = data.get("list") or []
         for raw in raw_list:
+            if not _is_target_weibo_post(raw, uid):
+                continue
             it = normalize_weibo_item(raw, fallback_user=fb, allow_retweet=False, high_quality=high_quality)
             if not it or it["id"] in seen_ids:
                 continue

@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import threading
+from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -170,6 +171,110 @@ def cookie_header(raw=_UNSET):
             if k and v is not None and str(v) != ""
         )
     return ""
+
+
+COOKIE_KEYS = ("xhs_cookie", "weibo_cookie", "ig_cookie", "x_cookie")
+
+_COOKIE_ALIASES = {
+    "xhs_cookie": ("xhs_cookie", "xhs"),
+    "weibo_cookie": ("weibo_cookie", "weibo"),
+    "ig_cookie": ("ig_cookie", "ig", "instagram"),
+    "x_cookie": ("x_cookie", "x", "twitter"),
+}
+
+
+def export_cookies_bundle():
+    """导出所有平台 Cookie（config.json 与 Volume/settings.json）为可迁移 JSON 字典。"""
+    cfg = load_config()
+    app = read_app_settings()
+    cookies = {k: str(cfg.get(k) or "").strip() for k in COOKIE_KEYS}
+    dy_cookie = app.get("cookie")
+    if isinstance(dy_cookie, dict):
+        cookies["douyin_cookie"] = dict(dy_cookie)
+    elif isinstance(dy_cookie, str):
+        cookies["douyin_cookie"] = dy_cookie.strip()
+    else:
+        cookies["douyin_cookie"] = ""
+    return {
+        "version": 1,
+        "app": "DouK-Lite",
+        "exported_at": datetime.now().isoformat(timespec="seconds"),
+        "cookies": cookies,
+    }
+
+
+def _save_app_cookie(cookie_val):
+    """更新 Volume/settings.json 中的 cookie 字段，保留其余设置。"""
+    data = read_app_settings()
+    if not isinstance(data, dict):
+        data = {}
+    data["cookie"] = cookie_val
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=4), encoding="utf-8")
+    with _json_cache_lock:
+        _json_cache.pop(str(SETTINGS_FILE), None)
+
+
+def import_cookies_bundle(payload, format_cookie_fn=None, parse_cookie_fn=None):
+    """从导出的 Cookie 配置文件字典中导入各平台 Cookie 并持久化。"""
+    if not isinstance(payload, dict):
+        return {"ok": False, "message": "Cookie 配置文件格式无效：根节点必须是 JSON 对象"}
+    src = payload.get("cookies") if isinstance(payload.get("cookies"), dict) else payload
+    if not isinstance(src, dict):
+        return {"ok": False, "message": "Cookie 配置文件格式无效：缺少 cookies 对象"}
+
+    cfg = load_config()
+    updated = []
+    for key, aliases in _COOKIE_ALIASES.items():
+        raw_val = None
+        for alias in aliases:
+            if alias in src and src[alias] is not None:
+                raw_val = src[alias]
+                break
+        if raw_val is None:
+            continue
+        if isinstance(raw_val, dict):
+            raw_ck = "; ".join(f"{k}={v}" for k, v in raw_val.items() if k and v is not None)
+        else:
+            raw_ck = str(raw_val).strip()
+        if not raw_ck:
+            continue
+        if format_cookie_fn is not None:
+            norm_ck, _ = format_cookie_fn(raw_ck)
+            cfg[key] = norm_ck or raw_ck
+        else:
+            cfg[key] = raw_ck
+        updated.append(key)
+
+    if updated:
+        save_config(cfg)
+
+    dy_raw = None
+    for alias in ("douyin_cookie", "douyin", "cookie"):
+        if alias in src and src[alias] is not None:
+            dy_raw = src[alias]
+            break
+    if isinstance(dy_raw, dict) and dy_raw:
+        _save_app_cookie(dict(dy_raw))
+        updated.append("douyin_cookie")
+    elif isinstance(dy_raw, str) and dy_raw.strip():
+        s = dy_raw.strip()
+        if parse_cookie_fn is not None:
+            parsed = parse_cookie_fn(s)
+            _save_app_cookie(parsed if parsed else s)
+        else:
+            _save_app_cookie(s)
+        updated.append("douyin_cookie")
+
+    if not updated:
+        return {"ok": False, "message": "配置文件中没有可导入的有效 Cookie 字段"}
+
+    return {
+        "ok": True,
+        "updated": updated,
+        "config": cfg,
+        "douyin_cookie_set": bool(read_app_settings().get("cookie")),
+    }
 
 
 def resolve_root(raw_root=None):

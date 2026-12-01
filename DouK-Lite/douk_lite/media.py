@@ -750,7 +750,10 @@ def recycle_files(paths):
                 if sys.platform == "darwin" and fp.exists() and _move_to_mac_trash(fp):
                     cnt += 1
                 else:
-                    fp.unlink()
+                    if fp.is_dir():
+                        shutil.rmtree(fp)
+                    else:
+                        fp.unlink()
                     cnt += 1
             except OSError:
                 pass

@@ -67,7 +67,7 @@ PROF="$HOME/Library/Application Support/DouK-Lite/ChromeApp"
 
 if [ -x "$CHROME" ]; then
     mkdir -p "$PROF"
-    nohup "$CHROME" --app="$URL" --user-data-dir="$PROF" --no-first-run --no-default-browser-check >/dev/null 2>&1 &
+    nohup "$CHROME" --app="$URL" --user-data-dir="$PROF" --window-size=1440,920 --no-first-run --no-default-browser-check >/dev/null 2>&1 &
 else
     open "$URL"
 fi

@@ -5,7 +5,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from douk_lite import config, dedup, douk_api, state
+from douk_lite import config, dedup, douk_api, media, state
 
 POST_NAME_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2})[ _]?(\d{2}[.:_]\d{2}[.:_]\d{2})-(视频|图集|实况)-(.*)$"
@@ -163,9 +163,9 @@ def scan_creator_posts(folder, nickname="", default_platform=""):
         for p_item in posts:
             by_post_key.setdefault(p_item["key"], p_item)
             for f_item in p_item["files"]:
-                by_file_stem.setdefault(Path(f_item["path"]).stem, p_item)
+                by_file_stem.setdefault(Path(f_item["path"]).stem, (p_item, f_item))
             for fr_item in p_item["frames"]:
-                by_file_stem.setdefault(Path(fr_item["path"]).stem, p_item)
+                by_file_stem.setdefault(Path(fr_item["path"]).stem, (p_item, fr_item))
         try:
             comfy_files = sorted(comfy_dir.iterdir(), key=lambda x: x.name)
         except OSError:
@@ -174,7 +174,9 @@ def scan_creator_posts(folder, nickname="", default_platform=""):
             if not img.is_file() or img.suffix.lower() not in config.IMAGE_EXT:
                 continue
             orig_stem = _strip_comfy_suffix(img.stem)
-            target_post = by_file_stem.get(orig_stem) or by_post_key.get(_post_group_key(orig_stem))
+            matched = by_file_stem.get(orig_stem)
+            source_file = matched[1] if matched and matched[1].get("kind") == "image" else None
+            target_post = matched[0] if matched else by_post_key.get(_post_group_key(orig_stem))
             if not target_post and "_帧_" in orig_stem:
                 frame_prefix = orig_stem.split("_帧_", 1)[0]
                 for p_item in posts:
@@ -187,18 +189,28 @@ def scan_creator_posts(folder, nickname="", default_platform=""):
                         break
             if not target_post:
                 continue
+            if not source_file:
+                img_candidates = [
+                    x for x in (target_post["files"] + target_post["frames"])
+                    if x.get("kind") == "image"
+                ]
+                if len(img_candidates) == 1:
+                    source_file = img_candidates[0]
             try:
                 st = img.stat()
             except OSError:
                 continue
-            target_post["comfy"].append({
+            entry = {
                 "name": img.name,
                 "path": str(img),
                 "kind": "image",
                 "size": st.st_size,
                 "mtime": st.st_mtime_ns,
                 "is_comfy": True,
-            })
+            }
+            if source_file:
+                entry["source_path"] = source_file["path"]
+            target_post["comfy"].append(entry)
 
     posts.sort(key=lambda x: (x["time"], x["key"]), reverse=True)
     return posts, total_files, total_bytes
@@ -307,6 +319,14 @@ def _match_entry_dir(entry, by_folder, dirs):
     return None
 
 
+def _resolve_custom_cover(entries):
+    for e in entries or ():
+        cc = str((e or {}).get("custom_cover") or "").strip()
+        if cc and Path(cc).is_file():
+            return cc
+    return ""
+
+
 def creators_payload(dirs=None, entries=None):
     """名单 + 磁盘上的博主文件夹，按 group 或同目录聚合成界面列表。"""
     cfg = config.load_config()
@@ -351,7 +371,7 @@ def creators_payload(dirs=None, entries=None):
         accounts = []
         platforms = []
         remark = ""
-        cover = ""
+        cover = _resolve_custom_cover([e for e, _ in b["entries"]])
         last_active = ""
         primary_entry = b["entries"][0][0]
         primary_folder_name = ""
@@ -483,12 +503,16 @@ def resolve_creator_scope(root, group="", sec_uid="", folder="", refresh=False):
         if (root / name).is_dir():
             if name not in folder_names:
                 folder_names.append(name)
-            if plat:
-                if is_own:
+            if is_own:
+                if name in own_folder_platforms:
+                    if own_folder_platforms[name] != plat:
+                        # 多个不同平台（或无平台）的账号共用同一目录时，不强行覆盖整目录默认平台
+                        own_folder_platforms[name] = ""
+                        default_platforms.pop(name, None)
+                else:
                     own_folder_platforms[name] = plat
-                    default_platforms[name] = plat
-                elif name not in own_folder_platforms and name not in default_platforms:
-                    default_platforms[name] = plat
+                    if plat:
+                        default_platforms[name] = plat
 
     for e in matched_entries:
         sec = str(e.get("sec_uid") or "").strip()
@@ -499,9 +523,9 @@ def resolve_creator_scope(root, group="", sec_uid="", folder="", refresh=False):
         tf = e.get("target_folder") or ""
         _add_folder(tf, plat, is_own=False)
         _add_folder(ef, plat, is_own=True)
-        if not ef and not tf:
+        if not ef:
             info = creator_dir_info(root, entry=e, refresh=refresh, default_platform=plat)
-            if info:
+            if info and (not tf or (e.get("uid") and str(info.get("uid") or "") == str(e.get("uid")))):
                 _add_folder(info["folder"], plat, is_own=True)
         accounts.append({
             "platform": plat,
@@ -561,7 +585,7 @@ def resolve_creator_scope(root, group="", sec_uid="", folder="", refresh=False):
         "sec_uid": (primary_entry or {}).get("sec_uid") or "",
         "uid": (primary_entry or {}).get("uid") or (primary_info or {}).get("uid") or "",
         "url": (primary_entry or {}).get("url") or "",
-        "cover": (primary_entry or {}).get("cover") or (merged_posts[0]["cover"] if merged_posts else ""),
+        "cover": _resolve_custom_cover(matched_entries) or (primary_entry or {}).get("cover") or (merged_posts[0]["cover"] if merged_posts else ""),
         "posts": merged_posts,
         "files": total_files,
         "bytes": total_bytes,
@@ -714,4 +738,80 @@ def gallery_payload(folder="", post_type="", q="", sort="newest", offset=0, limi
         "offset": offset,
         "limit": limit,
         "has_more": offset + len(page) < len(picked),
+    }
+
+
+def delete_creator_gallery(root, group="", sec_uid="", folder=""):
+    """删除博主画廊及其全部作品（移入回收站），并清理博主名单与解析缓存。"""
+    root = Path(root).resolve()
+    group = str(group or "").strip()
+    sec_uid = str(sec_uid or "").strip()
+    folder = str(folder or "").strip()
+    if not group and not sec_uid and not folder:
+        return {"ok": False, "message": "缺少博主或画廊标识"}
+
+    scope = resolve_creator_scope(root, group=group, sec_uid=sec_uid, folder=folder, refresh=False)
+    folder_names = []
+    for fn in scope.get("folder_names") or []:
+        name = Path(fn).name
+        if name and name not in config.SKIP_DIRS and name not in folder_names:
+            folder_names.append(name)
+    if folder:
+        fname = Path(folder).name
+        if fname and fname not in config.SKIP_DIRS and fname not in folder_names and (root / fname).is_dir():
+            folder_names.append(fname)
+
+    targets = []
+    for fn in folder_names:
+        for cand in (root / fn, root / config.FRAME_DIR / fn, root / config.COMFY_DIR / fn):
+            try:
+                resolved = cand.resolve()
+            except OSError:
+                continue
+            if resolved != root and config.is_under(resolved, root) and resolved.is_dir():
+                targets.append(resolved)
+
+    deleted_dirs = media.recycle_files(targets) if targets else 0
+
+    del_secs = {str(a.get("sec_uid") or "").strip() for a in (scope.get("accounts") or []) if a.get("sec_uid")}
+    if sec_uid:
+        del_secs.add(sec_uid)
+    del_folders = set(folder_names)
+
+    removed_creators = 0
+    with state._creators_lock:
+        creators = douk_api.load_creators()
+        kept = []
+        for c in creators:
+            c_sec = str(c.get("sec_uid") or "").strip()
+            c_grp = str(c.get("group") or "").strip()
+            c_folder = Path(c["folder"]).name if c.get("folder") else ""
+            c_target = Path(c["target_folder"]).name if c.get("target_folder") else ""
+            hit = (
+                (c_sec and c_sec in del_secs)
+                or (group and c_grp == group)
+                or (c_folder and c_folder in del_folders and not c_target)
+            )
+            if hit:
+                removed_creators += 1
+            else:
+                kept.append(c)
+        if removed_creators:
+            douk_api.save_creators(kept)
+
+    for s in del_secs:
+        for tab in ("post", "like"):
+            cf = douk_api.account_cache_file(s, tab)
+            try:
+                if cf.is_file():
+                    cf.unlink()
+            except OSError:
+                pass
+
+    state.invalidate_library()
+    return {
+        "ok": True,
+        "deleted_dirs": deleted_dirs,
+        "removed_creators": removed_creators,
+        "folders": folder_names,
     }

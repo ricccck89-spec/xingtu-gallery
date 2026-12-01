@@ -43,7 +43,7 @@ if not defined CHROME if exist "%LocalAppData%\Google\Chrome\Application\chrome.
 set "PROF=%LocalAppData%\DouK-Lite\ChromeApp"
 >>"%LOGF%" echo chrome=%CHROME%
 if defined CHROME (
-    start "" "%CHROME%" --app=http://127.0.0.1:8765/ --user-data-dir="%PROF%" --no-first-run --no-default-browser-check
+    start "" "%CHROME%" --app=http://127.0.0.1:8765/ --user-data-dir="%PROF%" --window-size=1440,920 --no-first-run --no-default-browser-check
 ) else (
     >>"%LOGF%" echo WARN chrome not found, 用默认浏览器打开
     start "" "http://127.0.0.1:8765/"

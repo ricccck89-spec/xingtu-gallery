@@ -89,7 +89,7 @@ const state = {
     nickname: "", sec_uid: "", url: "", accounts: [], platforms: [],
     tab: "post", posts: [], filter: "all", platformFilter: "all",
     q: "", sort: "newest", shown: 60,
-    files: 0, bytes: 0, exists: false,
+    files: 0, bytes: 0, exists: false, cover: "",
   },
   viewer: {
     post: null,
@@ -103,11 +103,25 @@ const state = {
     title: "",
     video: null,
     creator: "",
+    compareActive: false,
+    comparePos: 100,
+    compareTargetPath: "",
+    compareObserver: null,
   },
   live: { items: [], tools: null, id: null, running: false, poll: null, shown: 300, lastResp: null },
   frame: { items: [], selected: null, kind: "all", q: "", scanToken: 0, loaded: false, busy: false, out: "" },
   tool: "live",
-  comfy: { pickMode: false, files: new Map(), pollTimer: null, promptDirty: false, presets: [] },
+  comfy: {
+    pickMode: false,
+    files: new Map(),
+    pollTimer: null,
+    tickTimer: null,
+    promptDirty: false,
+    presets: [],
+    steps: [{ prompt: "", preset_name: "" }],
+    chainOutputs: false,
+    lastStatus: null,
+  },
 };
 
 const PLACEHOLDER = {
@@ -830,6 +844,11 @@ async function loadSettings() {
     updateIgCookieStatus();
     if ($("setXCookie")) $("setXCookie").value = r.config?.x_cookie || "";
     updateXCookieStatus();
+    if ($("douyinCookieStatus")) {
+      $("douyinCookieStatus").textContent = r.app?.cookie_set
+        ? "抖音 Cookie：已配置（迁移文件将一并导出/导入）"
+        : "抖音 Cookie：未配置";
+    }
     previewTpl();
     $("destPath").value = r.config?.root || "";
     $("destPath").title = r.config?.root || "";
@@ -981,6 +1000,49 @@ document.querySelectorAll("[data-clear-cookie]").forEach((btn) => {
     inp.dispatchEvent(new Event("input"));
     inp.focus();
   });
+});
+
+$("exportCookiesBtn")?.addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = "/api/cookies/export";
+  a.download = "douk-cookies.json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showToast("正在导出 Cookie 配置文件…");
+});
+
+$("importCookiesBtn")?.addEventListener("click", () => {
+  const inp = $("cookieFileInput");
+  if (!inp) return;
+  inp.value = "";
+  inp.click();
+});
+
+$("cookieFileInput")?.addEventListener("change", async (ev) => {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const r = await api("/api/cookies/import", parsed);
+    if (!r.ok) {
+      showToast(r.message || "导入 Cookie 失败");
+      return;
+    }
+    await loadSettings();
+    const names = {
+      xhs_cookie: "小红书",
+      weibo_cookie: "微博",
+      ig_cookie: "Instagram",
+      x_cookie: "X",
+      douyin_cookie: "抖音",
+    };
+    const labels = (r.updated || []).map((k) => names[k] || k).join("、");
+    showToast(labels ? `已导入并应用：${labels}` : "Cookie 配置已导入");
+  } catch (e) {
+    showToast("导入失败：" + (e.message || "文件格式无效"));
+  }
 });
 
 function setSettingsTab(tab) {
@@ -1410,6 +1472,40 @@ function creatorCard(c) {
   }
 
   card.addEventListener("click", () => openCreator(c));
+  card.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const items = [
+      { label: "选择封面…", onClick: () => openCoverPicker(c) },
+      { label: "恢复默认封面", onClick: () => setCreatorCover("", c) },
+      { sep: true },
+      { label: "隐藏画廊", onClick: () => openCreator(c, { comfyMode: true }) },
+      { label: "备注…", onClick: () => promptCreatorRemark(c) },
+    ];
+    if (c.path) {
+      items.push({ label: "打开文件夹", onClick: () => openFolder(c.path) });
+    }
+    if (c.sec_uid || c.folder || c.group || c.path) {
+      items.push({ sep: true });
+      if (c.sec_uid) {
+        items.push({
+          label: "移出名单",
+          danger: true,
+          onClick: async () => {
+            if (!window.confirm(`把「${c.nickname || "这位博主"}」移出名单？已经下载的文件不动。`)) return;
+            await api("/api/creators/remove", { sec_uid: c.sec_uid });
+            loadGallery(true);
+          },
+        });
+      }
+      items.push({
+        label: "删除画廊及全部作品…",
+        danger: true,
+        onClick: () => deleteCreatorGallery(c),
+      });
+    }
+    openContextMenu(ev.clientX, ev.clientY, items);
+  });
   card.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
@@ -1420,6 +1516,27 @@ function creatorCard(c) {
 }
 
 /* ---------------- 本地作品库（点博主观摩已下载的作品） ---------------- */
+
+async function deleteCreatorGallery(target) {
+  if (!target) return false;
+  const name = target.nickname || target.group || target.folder || "这位博主";
+  if (!window.confirm(`确定删除「${name}」的画廊及全部已下载作品？\n\n该博主文件夹（含截帧与 ComfyUI 成品）将移入回收站，并从博主名单中移除。`)) {
+    return false;
+  }
+  const r = await api("/api/creators/delete_gallery", {
+    sec_uid: target.sec_uid || "",
+    folder: target.folder || "",
+    group: target.group || "",
+  });
+  if (!r.ok) {
+    showToast(r.message || "删除画廊失败", "error");
+    return false;
+  }
+  showToast(`已删除「${name}」画廊及全部作品`, "success");
+  if (state.view === "creator") setView("library");
+  await loadGallery(true);
+  return true;
+}
 
 function fmtBytes(n) {
   if (!n) return "";
@@ -1489,7 +1606,7 @@ async function promptCreatorRemark(c) {
 
 /* ---------------- 博主详情页 ---------------- */
 
-function openCreator(c) {
+function openCreator(c, opts = {}) {
   if (state.parseJob) {
     showToast("正在解析，等它跑完再看作品");
     return;
@@ -1514,6 +1631,8 @@ function openCreator(c) {
   lib.q = "";
   lib.sort = "newest";
   lib.shown = 60;
+  lib.cover = c.cover || "";
+  lib.comfyMode = !!opts.comfyMode;
 
   $("libSearch").value = "";
   if ($("libSort")) $("libSort").value = "newest";
@@ -1526,7 +1645,6 @@ function openCreator(c) {
   $("libMeta").textContent = "正在读取本地作品…";
   $("creatorStats").innerHTML = "";
   $("libNewest").hidden = !lib.sec_uid && !lib.accounts.length;
-  $("libFolder").disabled = !lib.path;
   $("postGrid").innerHTML = "";
   $("libMore").hidden = true;
   $("library").hidden = false;
@@ -1628,7 +1746,10 @@ async function refreshLibrary(force) {
     lib.remark = r.remark || "";
     if (r.sec_uid) lib.sec_uid = r.sec_uid;
     if (r.url) lib.url = r.url;
-    $("libFolder").disabled = !lib.path;
+    if (r.cover !== undefined) {
+      lib.cover = r.cover || "";
+      fillLibAvatar(lib.cover, lib.group || lib.remark || lib.nickname);
+    }
     $("libNewest").hidden = !lib.sec_uid && !lib.accounts.length;
     renderLibAccountsBar();
     renderLibrary();
@@ -1665,6 +1786,17 @@ function renderLibrary() {
     box.append(mk("span", "lib-stat-label", k));
     stats.append(box);
   }
+
+  const toolbarEl = document.querySelector("#viewCreator .creator-toolbar");
+  const comfyBarEl = $("libComfyBar");
+  if (lib.comfyMode) {
+    if (toolbarEl) toolbarEl.hidden = true;
+    if (comfyBarEl) comfyBarEl.hidden = false;
+    renderCreatorComfyGallery();
+    return;
+  }
+  if (toolbarEl) toolbarEl.hidden = false;
+  if (comfyBarEl) comfyBarEl.hidden = true;
 
   const platBar = $("libPlatformFilters");
   const platCounts = { all: posts.length, douyin: 0, xhs: 0, weibo: 0, instagram: 0, x: 0 };
@@ -1726,6 +1858,72 @@ function renderLibrary() {
   for (const p of list.slice(0, lib.shown)) grid.append(postTile(p));
   $("libMore").hidden = list.length <= lib.shown;
   $("libMore").textContent = `加载更多（还有 ${list.length - lib.shown} 条）`;
+}
+
+function renderCreatorComfyGallery() {
+  const lib = state.lib;
+  const comfyPosts = (lib.posts || []).filter((p) => Array.isArray(p.comfy) && p.comfy.length > 0);
+  const totalImgs = comfyPosts.reduce((acc, p) => acc + p.comfy.length, 0);
+
+  const countEl = $("libComfyCount");
+  if (countEl) countEl.textContent = `ComfyUI 生成图 · ${comfyPosts.length} 组 / 共 ${totalImgs} 张`;
+
+  const grid = $("postGrid");
+  grid.innerHTML = "";
+  $("libMore").hidden = true;
+  if (!comfyPosts.length) {
+    grid.append(mk("div", "empty", "这位博主还没有用 ComfyUI 生成的图片。"));
+    return;
+  }
+
+  for (const p of comfyPosts) {
+    const comfyFiles = p.comfy;
+    const first = comfyFiles[0];
+    const tile = mk("div", "post is-comfy-tile");
+    tile.tabIndex = 0;
+    tile.title = p.title || first.name || "";
+
+    const cover = mk("div", "post-cover");
+    fillThumb(cover, first.path, { width: 320, noImgDrag: true });
+    if (comfyFiles.length > 1) cover.append(mk("span", "post-count", `${comfyFiles.length} 个`));
+    cover.append(mk("span", "post-badge", "工作流"));
+    const titleEl = mk("div", "post-title", p.title || first.name || "ComfyUI 生成图");
+    tile.append(cover, titleEl);
+
+    const openComfyPost = () => {
+      const virtualPost = {
+        title: p.title || first.name || "隐藏画廊",
+        files: comfyFiles,
+        frames: [],
+        comfy: [],
+        creator: p.creator || lib,
+        platform: p.platform || "",
+        type: "图集",
+        time: p.time || "",
+      };
+      openViewer(virtualPost);
+      state.viewer.compareActive = false;
+    };
+    tile.addEventListener("click", openComfyPost);
+    tile.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openComfyPost();
+      }
+    });
+    tile.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openContextMenu(ev.clientX, ev.clientY, [
+        { label: "打开", onClick: openComfyPost },
+        { label: "查看所属原作品", onClick: () => openViewer(p) },
+        { sep: true },
+        { label: "打开所在文件夹", onClick: () => openFolder(first.path) },
+        { label: "返回作品画廊", onClick: () => { lib.comfyMode = false; renderLibrary(); } },
+      ]);
+    });
+    grid.append(tile);
+  }
 }
 
 function guessDragMime(filename, kind) {
@@ -1856,6 +2054,14 @@ function postTile(p, opts) {
     }
     if (refFile && refFile.path) {
       items.push({ label: "打开所在文件夹", onClick: () => openFolder(folderOf(refFile.path)) });
+    }
+    const coverCandidate = (p.cover && !/^https?:/i.test(p.cover) ? p.cover : "") || (postImgs[0] && postImgs[0].path) || "";
+    const targetCreator = p.creator || (state.view === "creator" && state.lib.key ? state.lib : null);
+    if (coverCandidate && targetCreator) {
+      items.push({
+        label: "设为博主封面",
+        onClick: () => setCreatorCover(coverCandidate, targetCreator),
+      });
     }
     if (p.files && p.files.length) {
       if (items.length) items.push({ sep: true });
@@ -2079,6 +2285,9 @@ function openViewer(post) {
   v.comfyIndex = 0;
   v.files = v.mainFiles;
   v.index = 0;
+  v.compareActive = false;
+  v.comparePos = 100;
+  v.compareTargetPath = "";
   v.title = post.title;
   v.creator = post.creator
     ? (post.creator.nickname || post.creator.folder || "")
@@ -2342,6 +2551,10 @@ function appendViewerFrame(r) {
 
 function clearViewerStage() {
   const v = state.viewer;
+  if (v.compareObserver) {
+    try { v.compareObserver.disconnect(); } catch (e) { /* 忽略 */ }
+    v.compareObserver = null;
+  }
   if (v.video) {
     try {
       v.video.pause();
@@ -2353,6 +2566,148 @@ function clearViewerStage() {
   $("viewerStage").innerHTML = "";
 }
 
+function viewerFileStem(file) {
+  const raw = (file && (file.name || file.path)) || "";
+  const base = raw.split(/[\\/]/).pop() || "";
+  return base.replace(/\.[^.]+$/, "");
+}
+
+function stripComfySuffix(stem) {
+  return String(stem || "").replace(/(?:_comfy(?:_.*)?|_\d{5}_?)+$/i, "");
+}
+
+function viewerFileSrc(f) {
+  const ver = f.mtime || (f.is_comfy ? Date.now() : "");
+  const base = "/api/asset?path=" + encodeURIComponent(f.path) + (ver ? "&v=" + encodeURIComponent(String(ver)) : "");
+  return /\.(heic|heif)$/i.test(f.name || "") ? base + "&preview=1" : base;
+}
+
+function findComparePair(f) {
+  if (!f || f.kind === "video") return null;
+  const v = state.viewer;
+  const mainImgs = (v.mainFiles || []).filter((x) => x && x.kind !== "video");
+  const comfyImgs = (v.comfyFiles || []).filter((x) => x && x.kind !== "video");
+  if (!mainImgs.length || !comfyImgs.length) return null;
+
+  if (f.is_comfy) {
+    const origStem = stripComfySuffix(viewerFileStem(f));
+    let orig = f.source_path ? mainImgs.find((x) => x.path === f.source_path) : null;
+    if (!orig) orig = mainImgs.find((x) => viewerFileStem(x) === origStem);
+    if (!orig && mainImgs.length === 1) orig = mainImgs[0];
+    if (!orig) return null;
+    return { before: orig, after: f, candidates: [f] };
+  }
+
+  const fStem = viewerFileStem(f);
+  const matches = comfyImgs.filter((c) => {
+    if (c.source_path) return c.source_path === f.path;
+    return stripComfySuffix(viewerFileStem(c)) === fStem || mainImgs.length === 1;
+  });
+  if (!matches.length) return null;
+  const after = matches.find((c) => c.path === v.compareTargetPath) || matches[0];
+  return { before: f, after, candidates: matches };
+}
+
+function syncViewerCompareControls(pair) {
+  const v = state.viewer;
+  const btn = $("viewerCompareToggle");
+  const sel = $("viewerCompareSelect");
+  if (btn) {
+    btn.hidden = !pair;
+    const on = !!(pair && v.compareActive);
+    btn.textContent = on ? "退出对比" : "前后对比";
+    btn.classList.toggle("is-comfy-picking", on);
+  }
+  if (sel) {
+    const showSel = !!(pair && v.compareActive && pair.candidates.length > 1);
+    sel.hidden = !showSel;
+    sel.innerHTML = "";
+    if (showSel) {
+      pair.candidates.forEach((c, idx) => {
+        const opt = document.createElement("option");
+        opt.value = c.path;
+        opt.textContent = c.name || `工作流成品 ${idx + 1}`;
+        sel.append(opt);
+      });
+      sel.value = pair.after.path;
+    }
+  }
+}
+
+function renderCompareStage(stage, pair) {
+  const v = state.viewer;
+  const wrap = mk("div", "ba-wrap");
+  const beforeImg = document.createElement("img");
+  beforeImg.className = "ba-img ba-before";
+  beforeImg.src = viewerFileSrc(pair.before);
+  beforeImg.alt = "原图";
+  beforeImg.draggable = false;
+
+  const afterImg = document.createElement("img");
+  afterImg.className = "ba-img ba-after";
+  afterImg.src = viewerFileSrc(pair.after);
+  afterImg.alt = "工作流成品";
+  afterImg.draggable = false;
+
+  const badgeBefore = mk("span", "ba-badge ba-badge-before", "原图");
+  const badgeAfter = mk("span", "ba-badge ba-badge-after", "工作流");
+
+  const divider = mk("div", "ba-divider");
+
+  wrap.append(afterImg, beforeImg, badgeBefore, badgeAfter, divider);
+  stage.append(wrap);
+
+  const updatePos = (pct) => {
+    const clamped = Math.max(0, Math.min(100, pct));
+    v.comparePos = clamped;
+    const val = `${clamped.toFixed(2)}%`;
+    wrap.style.setProperty("--ba-pos", val);
+    badgeBefore.style.opacity = clamped < 12 ? "0" : "1";
+    badgeAfter.style.opacity = clamped > 88 ? "0" : "1";
+  };
+  updatePos(100);
+
+  const fitBox = () => {
+    const sw = stage.clientWidth;
+    const sh = stage.clientHeight;
+    if (!sw || !sh) return;
+    const nw = afterImg.naturalWidth || beforeImg.naturalWidth || sw;
+    const nh = afterImg.naturalHeight || beforeImg.naturalHeight || sh;
+    const scale = Math.min(sw / nw, sh / nh);
+    wrap.style.width = `${Math.max(1, Math.round(nw * scale))}px`;
+    wrap.style.height = `${Math.max(1, Math.round(nh * scale))}px`;
+  };
+  afterImg.addEventListener("load", fitBox);
+  beforeImg.addEventListener("load", fitBox);
+  fitBox();
+  if (typeof ResizeObserver !== "undefined") {
+    v.compareObserver = new ResizeObserver(fitBox);
+    v.compareObserver.observe(stage);
+  }
+
+  const setFromClientX = (clientX) => {
+    const rect = wrap.getBoundingClientRect();
+    if (!rect.width) return;
+    updatePos(((clientX - rect.left) / rect.width) * 100);
+  };
+  wrap.addEventListener("pointerenter", (ev) => {
+    wrap.classList.add("is-dragging");
+    setFromClientX(ev.clientX);
+  });
+  wrap.addEventListener("pointermove", (ev) => {
+    setFromClientX(ev.clientX);
+  });
+  wrap.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    wrap.classList.add("is-dragging");
+    setFromClientX(ev.clientX);
+  });
+  wrap.addEventListener("pointerleave", () => {
+    wrap.classList.remove("is-dragging");
+  });
+}
+
 function showViewerFile() {
   const v = state.viewer;
   clearViewerStage();
@@ -2362,6 +2717,8 @@ function showViewerFile() {
   $("viewerExtract").disabled = false;
   $("viewerExtract").textContent = "抽这一帧";
   const f = v.files[v.index];
+  const pair = findComparePair(f);
+  syncViewerCompareControls(pair);
   syncViewerComfyBtn(f);
   $("viewerCount").textContent = v.files.length ? `${v.index + 1} / ${v.files.length}` : "";
   $("viewerPrev").hidden = v.files.length < 2;
@@ -2371,6 +2728,11 @@ function showViewerFile() {
     if (v.subMode === "comfy") {
       stage.append(mk("div", "empty", "当前作品还没有工作流成品；把图片拖到这里即可归入。"));
     }
+    return;
+  }
+
+  if (pair && v.compareActive) {
+    renderCompareStage(stage, pair);
     return;
   }
 
@@ -2412,6 +2774,18 @@ function showViewerFile() {
   }
 }
 
+$("viewerCompareToggle")?.addEventListener("click", () => {
+  const v = state.viewer;
+  if (!findComparePair(v.files[v.index])) return;
+  v.compareActive = !v.compareActive;
+  showViewerFile();
+});
+$("viewerCompareSelect")?.addEventListener("change", () => {
+  const sel = $("viewerCompareSelect");
+  if (!sel) return;
+  state.viewer.compareTargetPath = sel.value;
+  showViewerFile();
+});
 $("viewerComfyToggle")?.addEventListener("click", () => {
   setViewerSubMode(state.viewer.subMode === "comfy" ? "main" : "comfy");
 });
@@ -2547,6 +2921,24 @@ $("viewer").querySelector(".viewer-body")?.addEventListener("contextmenu", (ev) 
   const f = v.files[idx] || v.files[v.index];
   const refFile = f || v.mainFiles[v.mainIndex] || v.mainFiles[0];
   const items = [];
+  if (f && f.kind !== "video") {
+    if (findComparePair(f)) {
+      items.push({
+        label: v.compareActive ? "退出前后对比" : "开启前后对比",
+        onClick: () => {
+          v.compareActive = !v.compareActive;
+          showViewerFile();
+        },
+      });
+    }
+    const targetCreator = v.post?.creator || (state.view === "creator" && state.lib.key ? state.lib : null);
+    if (targetCreator) {
+      items.push({
+        label: "设为博主封面",
+        onClick: () => setCreatorCover(f.path, targetCreator),
+      });
+    }
+  }
   if (refFile && refFile.path) {
     items.push({ label: "打开所在文件夹", onClick: () => viewerOpenFolder(idx) });
   }
@@ -2640,6 +3032,16 @@ window.addEventListener("keydown", (e) => {
     if (key === "c" || code === "KeyC") return run(vfCopy);
   }
 
+  if (!state.viewer.video && ((e.key || "").toLowerCase() === "b" || e.code === "KeyB")) {
+    const v = state.viewer;
+    if (findComparePair(v.files[v.index])) {
+      e.preventDefault();
+      v.compareActive = !v.compareActive;
+      showViewerFile();
+      return;
+    }
+  }
+
   if (e.key === "ArrowLeft") {
     e.preventDefault();
     $("viewerPrev").click();
@@ -2698,7 +3100,15 @@ $("galSearch").addEventListener("input", (e) => {
   }, 260);
 });
 
-$("creatorBack").addEventListener("click", () => setView("gallery"));
+$("creatorBack").addEventListener("click", () => {
+  state.lib.comfyMode = false;
+  setView("gallery");
+});
+
+$("libComfyExitBtn")?.addEventListener("click", () => {
+  state.lib.comfyMode = false;
+  renderLibrary();
+});
 
 $("libFilters").addEventListener("click", (e) => {
   const b = e.target.closest(".tab");
@@ -2720,9 +3130,6 @@ $("libMore").addEventListener("click", () => {
   renderLibrary();
 });
 $("libRefresh").addEventListener("click", () => refreshLibrary(true));
-$("libFolder").addEventListener("click", () => {
-  if (state.lib.path) openFolder(state.lib.path);
-});
 
 let libSearchTimer = null;
 $("libSearch").addEventListener("input", (e) => {
@@ -2739,12 +3146,6 @@ $("libSort").addEventListener("change", (e) => {
   state.lib.sort = e.target.value || "newest";
   state.lib.shown = 60;
   renderLibrary();
-});
-
-$("libRemark")?.addEventListener("click", () => {
-  const lib = state.lib;
-  if (!lib.sec_uid && !lib.folder && !lib.group) return;
-  promptCreatorRemark(lib);
 });
 
 $("libNewest").addEventListener("click", (ev) => {
@@ -3105,7 +3506,7 @@ function setTool(tool) {
   }
 }
 
-function setView(view) {
+function setView(view, opts = {}) {
   const openDownloadPanel = view === "download";
   if (openDownloadPanel) view = "discover";
   if (view === "frame") {
@@ -3114,6 +3515,13 @@ function setView(view) {
   }
   const prevView = state.view;
   state.view = view;
+  if (window.history?.pushState) {
+    if (opts.replace) {
+      window.history.replaceState({ view }, "");
+    } else if (!opts.fromPopstate && view !== prevView) {
+      window.history.pushState({ view }, "");
+    }
+  }
   const navKey = view === "creator" ? "gallery" : view;
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("is-on", b.dataset.view === navKey);
@@ -3128,6 +3536,7 @@ function setView(view) {
   $("viewDiscover").hidden = view !== "discover";
   if (openDownloadPanel) $("viewDownload").hidden = false;
   $("viewTools").hidden = view !== "tools";
+  $("viewComfy").hidden = view !== "comfy";
 
   if (view === "discover") {
     syncDiscoverUI();
@@ -3139,10 +3548,20 @@ function setView(view) {
   }
   syncToolsUI();
 
+  if (prevView === "comfy" && view !== "comfy" && !state.comfy.wasRunning) {
+    stopComfyPoll();
+  }
+  updateComfyPickBar();
+
   if (view === "gallery") {
     if (!state.gallery.loaded || state.gallery.dirty) loadGallery(false);
   } else if (view === "tools") {
     TOOLS[state.tool]?.onEnter?.();
+  } else if (view === "comfy") {
+    renderComfyDialogThumbs();
+    renderComfyPromptSteps();
+    loadComfyPresets();
+    startComfyPoll();
   }
 }
 
@@ -4513,7 +4932,17 @@ $("status").style.cursor = "pointer";
 setMode("work");
 loadBuild().finally(checkHealth);
 loadSettings();
-setView("gallery");
+setView("gallery", { replace: true });
+pollComfyStatus().then(() => {
+  if (state.comfy.lastStatus?.running && !state.comfy.pollTimer) {
+    startComfyPoll();
+  }
+});
+window.addEventListener("popstate", (ev) => {
+  let target = ev.state?.view || "gallery";
+  if (target === "creator" && !state.lib.key) target = "gallery";
+  setView(target, { fromPopstate: true });
+});
 setInterval(checkHealth, 5000);
 
 /* ---------------- 关掉窗口就收掉后台 ---------------- */
@@ -6464,7 +6893,7 @@ $("discoverUserGrid").addEventListener("click", async (e) => {
 
 /* ---------------- ComfyUI 画廊批量处理联动 ---------------- */
 
-const COMFY_IMG_RE = /\.(png|jpe?g|webp|bmp)$/i;
+const COMFY_IMG_RE = /\.(png|jpe?g|webp|bmp|gif|heic|heif|avif|tiff?|ico)$/i;
 
 function extractPostImages(post) {
   const out = [];
@@ -6487,6 +6916,24 @@ function syncAllPickTiles() {
   });
 }
 
+function syncComfyNavBadge(statusSnap) {
+  const badge = $("navComfyCount");
+  if (!badge) return;
+  const snap = statusSnap || state.comfy.lastStatus;
+  if (snap && snap.running) {
+    badge.textContent = `${snap.done || 0}/${snap.total || 0}`;
+    badge.hidden = false;
+    return;
+  }
+  const cnt = state.comfy.files.size;
+  if (cnt > 0) {
+    badge.textContent = String(cnt);
+    badge.hidden = false;
+    return;
+  }
+  badge.hidden = true;
+}
+
 function updateComfyPickBar() {
   const cnt = state.comfy.files.size;
   const on = state.comfy.pickMode;
@@ -6496,7 +6943,8 @@ function updateComfyPickBar() {
   $("galPickModeBtn").textContent = on ? "完成选图" : "批量选图";
   $("libPickModeBtn").textContent = on ? "完成选图" : "批量选图";
   $("comfyPickCount").textContent = `已选 ${cnt} 张图片`;
-  $("comfyPickBar").hidden = !on && cnt === 0;
+  $("comfyPickBar").hidden = state.view === "comfy" || (!on && cnt === 0);
+  syncComfyNavBadge();
 }
 
 function toggleComfyPickMode(force) {
@@ -6514,7 +6962,7 @@ function removeComfyPickedPaths(paths) {
   if (changed) {
     updateComfyPickBar();
     syncAllPickTiles();
-    if ($("comfyDialog")?.open) renderComfyDialogThumbs();
+    renderComfyDialogThumbs();
   }
 }
 
@@ -6546,6 +6994,7 @@ $("viewerAddComfy").addEventListener("click", () => {
   syncViewerThumbsPicked();
   updateComfyPickBar();
   syncAllPickTiles();
+  if (state.view === "comfy") renderComfyDialogThumbs();
 });
 
 $("comfyPickClear").addEventListener("click", () => {
@@ -6557,21 +7006,59 @@ $("comfyPickClear").addEventListener("click", () => {
 
 $("comfyPickExit").addEventListener("click", () => toggleComfyPickMode(false));
 
+function comfyStepLetter(idx) {
+  return idx < 26 ? String.fromCharCode(65 + idx) : String(idx + 1);
+}
+
+function updateComfyPlanSummary() {
+  const cnt = state.comfy.files.size;
+  const steps = state.comfy.steps.length;
+  const summaryEl = $("comfyPlanSummary");
+  if (summaryEl) {
+    summaryEl.textContent = cnt > 0
+      ? `${steps} 组提示词 · 共 ${cnt * steps} 次处理`
+      : `${steps} 组提示词`;
+  }
+  const startBtn = $("comfyStartBtn");
+  if (startBtn) {
+    startBtn.textContent = (steps > 1 && cnt > 0)
+      ? `开始批处理（${cnt} 张 × ${steps} 组）`
+      : "开始批处理";
+  }
+}
+
+function goGalleryToPickComfy() {
+  state.comfy.pickMode = true;
+  updateComfyPickBar();
+  syncAllPickTiles();
+  setView("gallery");
+  showToast("请点击作品封面或大图里的「加入批处理」选图");
+}
+
 function renderComfyDialogThumbs() {
   const strip = $("comfyThumbStrip");
+  if (!strip) return;
   strip.innerHTML = "";
   const items = Array.from(state.comfy.files.values());
   $("comfyDlgCount").textContent = `已选 ${items.length} 张图片`;
   if (!items.length) {
-    strip.append(mk("span", "meta", "暂未选择图片，可先在画廊开启「批量选图」点击作品，或在大图预览点「加入批处理」。"));
+    const empty = mk("div", "comfy-thumb-empty");
+    empty.append(mk("p", "", "暂未选择图片。可在画廊开启「批量选图」点击作品，或在大图预览点击「加入批处理」。"));
+    const pickBtn = mk("button", "ghost mini-action", "去画廊选图");
+    pickBtn.type = "button";
+    pickBtn.addEventListener("click", goGalleryToPickComfy);
+    empty.append(pickBtn);
+    strip.append(empty);
+    updateComfyPlanSummary();
     return;
   }
   for (const item of items) {
     const box = mk("div", "comfy-thumb-item");
     box.title = item.name;
     const img = document.createElement("img");
-    img.src = thumbURL(item.path, 120, item.mtime || item.size || "");
+    img.src = thumbURL(item.path, 160, item.mtime || item.size || "");
     img.alt = item.name;
+    const label = mk("span", "comfy-thumb-name", item.name);
     const rm = mk("button", "comfy-thumb-rm");
     rm.type = "button";
     rm.title = "移除这张";
@@ -6583,21 +7070,307 @@ function renderComfyDialogThumbs() {
       updateComfyPickBar();
       syncAllPickTiles();
     });
-    box.append(img, rm);
+    box.append(img, label, rm);
     strip.append(box);
+  }
+  updateComfyPlanSummary();
+}
+
+function fillComfyPresetSelect(sel, selectedName = "") {
+  sel.innerHTML = "";
+  const opt0 = document.createElement("option");
+  opt0.value = "";
+  opt0.textContent = state.comfy.presets.length ? "选择提示词预设…" : "暂无预设（可点右侧存为预设）";
+  sel.append(opt0);
+  for (const p of state.comfy.presets) {
+    const opt = document.createElement("option");
+    opt.value = p.name;
+    opt.textContent = p.name;
+    sel.append(opt);
+  }
+  if (selectedName && state.comfy.presets.some((x) => x.name === selectedName)) {
+    sel.value = selectedName;
+  } else {
+    sel.value = "";
+  }
+}
+
+function syncAllComfyPresetSelects() {
+  document.querySelectorAll("#comfyStepsList .comfy-step-card").forEach((card, idx) => {
+    const sel = card.querySelector(".comfy-step-preset");
+    const step = state.comfy.steps[idx];
+    if (sel && step) fillComfyPresetSelect(sel, step.preset_name || "");
+  });
+}
+
+function syncComfyStepsRunState(snap) {
+  const r = snap || state.comfy.lastStatus || {};
+  const running = !!r.running;
+  const roundIdx = Number(r.round_index) || 0;
+  const roundDone = Number(r.round_done) || 0;
+  const totalFiles = Number(r.total_files) || state.comfy.files.size;
+  const finished = !running && (Number(r.total) > 0) && (Number(r.done) === Number(r.total));
+
+  document.querySelectorAll("#comfyStepsList .comfy-step-card").forEach((card, idx) => {
+    const stepNo = idx + 1;
+    const isCur = running && roundIdx === stepNo;
+    card.classList.toggle("is-running", isCur);
+    const stEl = card.querySelector(".comfy-step-state");
+    if (!stEl) return;
+    if (isCur) {
+      stEl.textContent = totalFiles > 0 ? `处理中 ${roundDone}/${totalFiles}` : "处理中…";
+    } else if ((running && roundIdx > stepNo) || (finished && stepNo <= (Number(r.round_total) || 1))) {
+      stEl.textContent = "已完成";
+    } else if (running && roundIdx < stepNo) {
+      stEl.textContent = "排队等待";
+    } else {
+      stEl.textContent = "";
+    }
+  });
+}
+
+function renderComfyPromptSteps() {
+  const list = $("comfyStepsList");
+  if (!list) return;
+  if (!Array.isArray(state.comfy.steps) || !state.comfy.steps.length) {
+    state.comfy.steps = [{ prompt: "", preset_name: "" }];
+  }
+  list.innerHTML = "";
+  const totalSteps = state.comfy.steps.length;
+
+  state.comfy.steps.forEach((step, idx) => {
+    const letter = comfyStepLetter(idx);
+    const card = mk("div", "comfy-step-card");
+
+    const head = mk("div", "comfy-step-head");
+    const badgeWrap = mk("div", "comfy-step-badge-wrap");
+    badgeWrap.append(mk("span", "comfy-step-badge", `提示词 ${letter}`));
+    badgeWrap.append(mk("span", "comfy-step-state", ""));
+
+    const actions = mk("div", "comfy-step-actions");
+    if (totalSteps > 1) {
+      const upBtn = mk("button", "ghost mini-action", "↑");
+      upBtn.type = "button";
+      upBtn.title = "上移";
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener("click", () => {
+        const tmp = state.comfy.steps[idx - 1];
+        state.comfy.steps[idx - 1] = state.comfy.steps[idx];
+        state.comfy.steps[idx] = tmp;
+        state.comfy.promptDirty = true;
+        renderComfyPromptSteps();
+      });
+
+      const downBtn = mk("button", "ghost mini-action", "↓");
+      downBtn.type = "button";
+      downBtn.title = "下移";
+      downBtn.disabled = idx === totalSteps - 1;
+      downBtn.addEventListener("click", () => {
+        const tmp = state.comfy.steps[idx + 1];
+        state.comfy.steps[idx + 1] = state.comfy.steps[idx];
+        state.comfy.steps[idx] = tmp;
+        state.comfy.promptDirty = true;
+        renderComfyPromptSteps();
+      });
+
+      const rmBtn = mk("button", "ghost mini-action danger", "移除");
+      rmBtn.type = "button";
+      rmBtn.addEventListener("click", () => {
+        state.comfy.steps.splice(idx, 1);
+        state.comfy.promptDirty = true;
+        renderComfyPromptSteps();
+      });
+      actions.append(upBtn, downBtn, rmBtn);
+    }
+    head.append(badgeWrap, actions);
+
+    const presetBar = mk("div", "comfy-preset-bar");
+    const sel = document.createElement("select");
+    sel.className = "select comfy-step-preset";
+    sel.setAttribute("aria-label", `提示词 ${letter} 预设`);
+    fillComfyPresetSelect(sel, step.preset_name || "");
+
+    const saveBtn = mk("button", "ghost mini-action", "存为预设");
+    saveBtn.type = "button";
+    const delBtn = mk("button", "ghost mini-action danger", "删除预设");
+    delBtn.type = "button";
+
+    presetBar.append(sel, saveBtn, delBtn);
+
+    const textarea = document.createElement("textarea");
+    textarea.className = "field-textarea comfy-step-textarea";
+    textarea.rows = 3;
+    textarea.spellcheck = false;
+    textarea.placeholder = `输入提示词 ${letter} 内容…`;
+    textarea.value = step.prompt || "";
+
+    textarea.addEventListener("input", () => {
+      step.prompt = textarea.value;
+      state.comfy.promptDirty = true;
+    });
+
+    sel.addEventListener("change", () => {
+      const name = sel.value;
+      step.preset_name = name;
+      const hit = state.comfy.presets.find((x) => x.name === name);
+      if (hit) {
+        step.prompt = hit.prompt;
+        textarea.value = hit.prompt;
+        state.comfy.promptDirty = true;
+        showToast(`提示词 ${letter} 已切换预设：${hit.name}`);
+      }
+    });
+
+    saveBtn.addEventListener("click", async () => {
+      const promptVal = textarea.value.trim();
+      if (!promptVal) {
+        showToast("提示词为空，无法保存预设");
+        return;
+      }
+      const curName = sel.value || step.preset_name || "";
+      const name = window.prompt("输入预设名称（同名会覆盖更新）：", curName);
+      if (!name || !name.trim()) return;
+      const cleanName = name.trim();
+      const r = await api("/api/comfy/presets/save", { name: cleanName, prompt: promptVal });
+      if (!r.ok) {
+        showToast(r.message || "保存预设失败");
+        return;
+      }
+      state.comfy.presets = r.presets || [];
+      step.preset_name = cleanName;
+      step.prompt = promptVal;
+      syncAllComfyPresetSelects();
+      showToast(`已保存预设：${cleanName}`);
+    });
+
+    delBtn.addEventListener("click", async () => {
+      const name = sel.value;
+      if (!name) {
+        showToast("请先在下拉框选中要删除的预设");
+        return;
+      }
+      if (!window.confirm(`确定删除预设「${name}」吗？`)) return;
+      const r = await api("/api/comfy/presets/delete", { name });
+      if (!r.ok) {
+        showToast(r.message || "删除预设失败");
+        return;
+      }
+      state.comfy.presets = r.presets || [];
+      state.comfy.steps.forEach((s) => {
+        if (s.preset_name === name) s.preset_name = "";
+      });
+      syncAllComfyPresetSelects();
+      showToast(`已删除预设：${name}`);
+    });
+
+    card.append(head, presetBar, textarea);
+    list.append(card);
+  });
+
+  updateComfyPlanSummary();
+  syncComfyStepsRunState();
+}
+
+function formatComfyDuration(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return "--";
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  if (sec < 3600) {
+    const mins = Math.floor(sec / 60);
+    const rem = (sec % 60).toFixed(1).padStart(4, "0");
+    return `${mins}m ${rem}s`;
+  }
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const secs = Math.floor(sec % 60);
+  return `${hrs}h ${mins}m ${secs}s`;
+}
+
+function renderComfyTimings() {
+  const snap = state.comfy.timingSnap;
+  const statsEl = $("comfyStats");
+  const listEl = $("comfyTimings");
+  if (!statsEl || !listEl) return;
+  if (!snap || (!snap.running && snap.totalElapsed <= 0 && !snap.timings.length)) {
+    statsEl.hidden = true;
+    listEl.hidden = true;
+    return;
+  }
+
+  statsEl.hidden = false;
+  const delta = snap.running ? Math.max(0, (performance.now() - snap.syncedAt) / 1000) : 0;
+  const totalSec = snap.totalElapsed + delta;
+  const curSec = snap.running && snap.currentFile ? snap.currentElapsed + delta : null;
+
+  $("comfyTotalTime").textContent = formatComfyDuration(totalSec);
+  $("comfyAvgTime").textContent = snap.avgElapsed > 0 ? formatComfyDuration(snap.avgElapsed) : "--";
+  $("comfyCurTime").textContent = curSec !== null ? formatComfyDuration(curSec) : "--";
+
+  if (!snap.timings.length) {
+    listEl.hidden = true;
+    listEl.innerHTML = "";
+    return;
+  }
+
+  const key = snap.timings.map((t) => `${t.index}:${t.round || 1}:${t.status}:${t.elapsed}`).join("|");
+  if (listEl.dataset.renderKey !== key) {
+    listEl.dataset.renderKey = key;
+    listEl.innerHTML = "";
+    for (const item of snap.timings) {
+      const row = document.createElement("div");
+      row.className = "comfy-timing-row" + (item.status === "error" ? " is-error" : "");
+      const name = document.createElement("span");
+      name.className = "comfy-timing-name";
+      const roundTag = (item.round_total > 1 && item.round_label) ? `[${item.round_label}] ` : "";
+      name.textContent = `#${item.index} ${roundTag}${item.file}`;
+      name.title = name.textContent;
+      const val = document.createElement("span");
+      val.className = "comfy-timing-val";
+      val.textContent = item.status === "error"
+        ? `失败 ${formatComfyDuration(item.elapsed)}`
+        : formatComfyDuration(item.elapsed);
+      row.append(name, val);
+      listEl.append(row);
+    }
+    listEl.scrollTop = listEl.scrollHeight;
+  }
+  listEl.hidden = false;
+}
+
+function syncComfyTickTimer(running) {
+  if (running && !state.comfy.tickTimer) {
+    state.comfy.tickTimer = setInterval(renderComfyTimings, 250);
+  } else if (!running && state.comfy.tickTimer) {
+    clearInterval(state.comfy.tickTimer);
+    state.comfy.tickTimer = null;
   }
 }
 
 async function pollComfyStatus() {
   try {
-    const srv = encodeURIComponent($("comfyServer").value.trim());
+    const srvEl = $("comfyServer");
+    const srv = encodeURIComponent(srvEl ? srvEl.value.trim() : "");
     const r = await api(`/api/comfy/status?server=${srv}`);
     if (!r.ok) return;
+    state.comfy.lastStatus = r;
 
-    if (!$("comfyWorkflow").value.trim() && r.workflow) $("comfyWorkflow").value = r.workflow;
-    if (!$("comfyPrefix").value.trim() && r.prefix) $("comfyPrefix").value = r.prefix;
-    if (!state.comfy.promptDirty && !$("comfyPrompt").value.trim()) {
-      $("comfyPrompt").value = r.prompt || r.default_prompt || "";
+    if ($("comfyWorkflow") && !$("comfyWorkflow").value.trim() && r.workflow) $("comfyWorkflow").value = r.workflow;
+    if ($("comfyPrefix") && !$("comfyPrefix").value.trim() && r.prefix) $("comfyPrefix").value = r.prefix;
+    if (!state.comfy.promptDirty) {
+      if (Array.isArray(r.prompts) && r.prompts.length) {
+        state.comfy.steps = r.prompts.map((s) => ({
+          prompt: s.prompt || "",
+          preset_name: s.preset_name || "",
+        }));
+        state.comfy.chainOutputs = !!r.chain_outputs;
+        if ($("comfyChainOutputs")) $("comfyChainOutputs").checked = state.comfy.chainOutputs;
+        renderComfyPromptSteps();
+      } else if (state.comfy.steps.length === 1 && !state.comfy.steps[0].prompt.trim()) {
+        const fallbackPrompt = r.prompt || r.default_prompt || "";
+        if (fallbackPrompt) {
+          state.comfy.steps[0].prompt = fallbackPrompt;
+          renderComfyPromptSteps();
+        }
+      }
     }
 
     const total = r.total || 0;
@@ -6609,11 +7382,65 @@ async function pollComfyStatus() {
     $("comfyStartBtn").disabled = busy;
     $("comfyStopBtn").hidden = !r.running;
 
+    const connBadge = $("comfyConnBadge");
+    if (connBadge) {
+      connBadge.classList.remove("is-online", "is-busy");
+      if (!r.comfy_online) {
+        connBadge.textContent = "未连接 ComfyUI";
+      } else if (r.running) {
+        connBadge.textContent = `批处理中 ${done}/${total}`;
+        connBadge.classList.add("is-busy");
+      } else if ((r.queue_running || 0) > 0 || (r.queue_pending || 0) > 0) {
+        connBadge.textContent = `队列占用 (${r.queue_running}/${r.queue_pending})`;
+        connBadge.classList.add("is-busy");
+      } else {
+        connBadge.textContent = "ComfyUI 已连接";
+        connBadge.classList.add("is-online");
+      }
+    }
+
     const wasRunning = !!state.comfy.wasRunning;
     state.comfy.wasRunning = !!r.running;
 
+    let totalElapsed = Number(r.total_elapsed) || 0;
+    let avgElapsed = Number(r.avg_elapsed) || 0;
+    let timings = Array.isArray(r.timings) ? r.timings : [];
+    if (!timings.length && Array.isArray(r.logs) && r.logs.length) {
+      const parsed = [];
+      for (const line of r.logs) {
+        const m = line.match(/\[(?:(\d+)\/(\d+)·)?(\d+)\/\d+\]\s+完成并归入子画廊:\s*(.+?)\s*\(耗时\s*(?:(\d+)h\s*)?(?:(\d+)m\s*)?([0-9.]+)s\)/);
+        if (m) {
+          const sec = (Number(m[5] || 0) * 3600) + (Number(m[6] || 0) * 60) + Number(m[7] || 0);
+          parsed.push({ index: parsed.length + 1, file: m[4], elapsed: Math.round(sec * 100) / 100, status: "done" });
+        }
+      }
+      if (parsed.length) {
+        timings = parsed;
+        const sum = parsed.reduce((a, x) => a + x.elapsed, 0);
+        if (totalElapsed <= 0) totalElapsed = Math.round(sum * 100) / 100;
+        if (avgElapsed <= 0) avgElapsed = Math.round((sum / parsed.length) * 100) / 100;
+      }
+    }
+
+    state.comfy.timingSnap = {
+      running: !!r.running,
+      currentFile: r.current_file || "",
+      totalElapsed,
+      currentElapsed: Number(r.current_elapsed) || 0,
+      avgElapsed,
+      timings,
+      syncedAt: performance.now(),
+    };
+    renderComfyTimings();
+    syncComfyTickTimer(!!r.running);
+    syncComfyStepsRunState(r);
+    syncComfyNavBadge(r);
+
     if (r.running) {
-      $("comfyStatusText").textContent = `正在处理 [${done}/${total}]：${r.current_file || "..."}`;
+      const roundPrefix = (r.round_total || 1) > 1
+        ? `[第 ${r.round_index}/${r.round_total} 轮 · ${r.round_label || ""}] `
+        : "";
+      $("comfyStatusText").textContent = `${roundPrefix}正在处理 [${done}/${total}]：${r.current_file || "..."}`;
     } else if (!r.comfy_online) {
       $("comfyStatusText").textContent = "未检测到 ComfyUI 服务（请确认已启动且端口为 8188）";
     } else if ((r.queue_running || 0) > 0 || (r.queue_pending || 0) > 0) {
@@ -6621,20 +7448,31 @@ async function pollComfyStatus() {
     } else if (r.error) {
       $("comfyStatusText").textContent = `上次运行出错：${r.error}`;
     } else if (total > 0 && done === total) {
-      $("comfyStatusText").textContent = `全部完成！共 ${total} 张，已归入对应作品的「工作流子画廊」`;
+      const avgTxt = avgElapsed > 0 ? `，平均 ${formatComfyDuration(avgElapsed)}/次` : "";
+      const multiTxt = (r.round_total || 1) > 1
+        ? `${r.total_files || ""} 张 × ${r.round_total} 组提示词（共 ${total} 次）`
+        : `${total} 张`;
+      $("comfyStatusText").textContent = `全部完成！共 ${multiTxt}，总耗时 ${formatComfyDuration(totalElapsed)}${avgTxt}，已归入对应作品的「工作流子画廊」`;
     } else {
       $("comfyStatusText").textContent = `ComfyUI 已连接，就绪（已选 ${state.comfy.files.size} 张）`;
     }
 
-    if (wasRunning && !r.running && done > 0) {
-      state.gallery.dirty = true;
-      if (state.view === "gallery") loadGallery(true);
-      if (state.view === "creator" && state.lib.key) refreshLibrary(true);
+    if (wasRunning && !r.running) {
+      if (done > 0) {
+        state.gallery.dirty = true;
+        if (state.view === "gallery") loadGallery(true);
+        if (state.view === "creator" && state.lib.key) refreshLibrary(true);
+      }
+      if (state.view !== "comfy") {
+        stopComfyPoll();
+      }
     }
 
     const logEl = $("comfyLog");
-    logEl.textContent = (r.logs || []).join("\n");
-    logEl.scrollTop = logEl.scrollHeight;
+    if (logEl) {
+      logEl.textContent = (r.logs || []).join("\n");
+      logEl.scrollTop = logEl.scrollHeight;
+    }
   } catch (_) {}
 }
 
@@ -6649,83 +7487,34 @@ function stopComfyPoll() {
     clearInterval(state.comfy.pollTimer);
     state.comfy.pollTimer = null;
   }
+  syncComfyTickTimer(false);
 }
 
-$("comfyPrompt").addEventListener("input", () => {
-  state.comfy.promptDirty = true;
-});
-
-function renderComfyPresets(selectedName = "") {
-  const sel = $("comfyPresetSelect");
-  sel.innerHTML = "";
-  const opt0 = document.createElement("option");
-  opt0.value = "";
-  opt0.textContent = state.comfy.presets.length ? "选择提示词预设…" : "暂无预设（可点右侧存为预设）";
-  sel.append(opt0);
-  for (const p of state.comfy.presets) {
-    const opt = document.createElement("option");
-    opt.value = p.name;
-    opt.textContent = p.name;
-    sel.append(opt);
-  }
-  if (selectedName) sel.value = selectedName;
-}
-
-async function loadComfyPresets(selectedName = "") {
+async function loadComfyPresets() {
   try {
     const r = await api("/api/comfy/presets");
     if (r.ok && Array.isArray(r.presets)) {
       state.comfy.presets = r.presets;
-      renderComfyPresets(selectedName);
+      syncAllComfyPresetSelects();
     }
   } catch (_) {}
 }
 
-$("comfyPresetSelect").addEventListener("change", () => {
-  const name = $("comfyPresetSelect").value;
-  const hit = state.comfy.presets.find((x) => x.name === name);
-  if (hit) {
-    $("comfyPrompt").value = hit.prompt;
-    state.comfy.promptDirty = true;
-    showToast(`已切换预设：${hit.name}`);
-  }
+$("comfyAddStepBtn")?.addEventListener("click", () => {
+  state.comfy.steps.push({ prompt: "", preset_name: "" });
+  state.comfy.promptDirty = true;
+  renderComfyPromptSteps();
+  const textareas = document.querySelectorAll("#comfyStepsList .comfy-step-textarea");
+  const lastTa = textareas[textareas.length - 1];
+  if (lastTa) lastTa.focus();
 });
 
-$("comfyPresetSaveBtn").addEventListener("click", async () => {
-  const promptVal = $("comfyPrompt").value.trim();
-  if (!promptVal) {
-    showToast("提示词为空，无法保存预设");
-    return;
-  }
-  const curName = $("comfyPresetSelect").value || "";
-  const name = window.prompt("输入预设名称（同名会覆盖更新）：", curName);
-  if (!name || !name.trim()) return;
-  const r = await api("/api/comfy/presets/save", { name: name.trim(), prompt: promptVal });
-  if (!r.ok) {
-    showToast(r.message || "保存预设失败");
-    return;
-  }
-  state.comfy.presets = r.presets || [];
-  renderComfyPresets(name.trim());
-  showToast(`已保存预设：${name.trim()}`);
+$("comfyChainOutputs")?.addEventListener("change", () => {
+  state.comfy.chainOutputs = !!$("comfyChainOutputs").checked;
+  state.comfy.promptDirty = true;
 });
 
-$("comfyPresetDelBtn").addEventListener("click", async () => {
-  const name = $("comfyPresetSelect").value;
-  if (!name) {
-    showToast("请先在下拉框选中要删除的预设");
-    return;
-  }
-  if (!window.confirm(`确定删除预设「${name}」吗？`)) return;
-  const r = await api("/api/comfy/presets/delete", { name });
-  if (!r.ok) {
-    showToast(r.message || "删除预设失败");
-    return;
-  }
-  state.comfy.presets = r.presets || [];
-  renderComfyPresets("");
-  showToast(`已删除预设：${name}`);
-});
+$("comfyGoPickBtn")?.addEventListener("click", goGalleryToPickComfy);
 
 function hasExternalFiles(ev) {
   const dt = ev && ev.dataTransfer;
@@ -6738,10 +7527,10 @@ async function importComfyFilesToTarget(targetPath, fileList, onEachSaved) {
     return;
   }
   const files = Array.from(fileList || []).filter((f) => (
-    f && (COMFY_IMG_RE.test(f.name || "") || /^image\/(png|jpeg|webp|bmp)$/i.test(f.type || ""))
+    f && (COMFY_IMG_RE.test(f.name || "") || /^image\//i.test(f.type || ""))
   ));
   if (!files.length) {
-    showToast("请拖入 PNG / JPG / WEBP / BMP 格式的图片");
+    showToast("请拖入图片文件");
     return;
   }
   let okCount = 0;
@@ -6872,10 +7661,7 @@ $("viewer").addEventListener("drop", (e) => {
 });
 
 $("comfyOpenDialog").addEventListener("click", () => {
-  renderComfyDialogThumbs();
-  loadComfyPresets($("comfyPresetSelect").value);
-  $("comfyDialog").showModal();
-  startComfyPoll();
+  setView("comfy");
 });
 
 $("comfyDlgClear").addEventListener("click", () => {
@@ -6885,18 +7671,28 @@ $("comfyDlgClear").addEventListener("click", () => {
   syncAllPickTiles();
 });
 
-$("comfyDlgClose").addEventListener("click", () => {
-  stopComfyPoll();
-  $("comfyDialog").close();
-});
-
-$("comfyDialog").addEventListener("close", stopComfyPoll);
-
 $("comfyStartBtn").addEventListener("click", async () => {
   const paths = Array.from(state.comfy.files.keys());
   if (!paths.length) {
     showToast("请先选择至少 1 张图片");
     return;
+  }
+  const steps = (state.comfy.steps || []).map((s) => ({
+    prompt: (s.prompt || "").trim(),
+    preset_name: (s.preset_name || "").trim(),
+  }));
+  if (!steps.length) {
+    showToast("请至少保留 1 组提示词");
+    return;
+  }
+  if (steps.length > 1) {
+    const emptyIdx = steps.findIndex((s) => !s.prompt);
+    if (emptyIdx !== -1) {
+      showToast(`提示词 ${comfyStepLetter(emptyIdx)} 内容不能为空，请填写或移除该步骤`);
+      const ta = document.querySelectorAll("#comfyStepsList .comfy-step-textarea")[emptyIdx];
+      if (ta) ta.focus();
+      return;
+    }
   }
   $("comfyStartBtn").disabled = true;
   try {
@@ -6905,15 +7701,23 @@ $("comfyStartBtn").addEventListener("click", async () => {
       workflow: $("comfyWorkflow").value.trim(),
       server: $("comfyServer").value.trim(),
       prefix: $("comfyPrefix").value.trim(),
-      prompt: $("comfyPrompt").value.trim(),
-      preset_name: $("comfyPresetSelect").value.trim(),
+      prompt: steps[0].prompt,
+      preset_name: steps[0].preset_name,
+      prompts: steps,
+      chain_outputs: !!$("comfyChainOutputs")?.checked,
     });
     if (!r.ok) {
       showToast(r.message || "启动失败");
       pollComfyStatus();
       return;
     }
-    showToast(`已提交 ${r.total} 张图片到 ComfyUI 批处理`);
+    const rounds = r.rounds || steps.length;
+    const filesCnt = r.total_files || paths.length;
+    showToast(
+      rounds > 1
+        ? `已提交 ${filesCnt} 张图片 × ${rounds} 组提示词（共 ${r.total} 次）到 ComfyUI 批处理`
+        : `已提交 ${filesCnt} 张图片到 ComfyUI 批处理`,
+    );
     pollComfyStatus();
   } catch (e) {
     showToast("请求失败：" + e.message);
@@ -6929,3 +7733,161 @@ $("comfyStopBtn").addEventListener("click", async () => {
     showToast("停止失败：" + e.message);
   }
 });
+
+/* ---------------- 博主画廊选封面 ---------------- */
+
+async function setCreatorCover(coverPath, targetCreator) {
+  const c = targetCreator || state.lib;
+  const payload = {
+    sec_uid: c.sec_uid || "",
+    folder: c.folder || "",
+    nickname: c.nickname || "",
+    uid: c.uid || "",
+    group: c.group || "",
+    cover: coverPath || "",
+  };
+  try {
+    const r = await api("/api/creators/cover", payload);
+    if (!r.ok) {
+      showToast(r.message || "设置封面失败");
+      return false;
+    }
+    state.gallery.dirty = true;
+    if (state.view === "creator" && state.lib.key) {
+      await refreshLibrary(true);
+    } else if (state.view === "gallery") {
+      loadGallery(true);
+    }
+    showToast(coverPath ? "已设为博主封面" : "已恢复默认封面");
+    return true;
+  } catch (e) {
+    showToast("设置封面失败：" + e.message);
+    return false;
+  }
+}
+
+let _coverPickerTarget = null;
+
+async function openCoverPicker(creatorObj) {
+  const c = creatorObj || state.lib;
+  _coverPickerTarget = c;
+  const dlg = $("coverPickerDialog");
+  const grid = $("coverPickerGrid");
+  if (!dlg || !grid) return;
+
+  let posts = (c === state.lib || (c.group && c.group === state.lib.group) || (c.folder && c.folder === state.lib.folder && !c.group))
+    ? (state.lib.posts || [])
+    : null;
+  if (!posts) {
+    $("coverPickerMeta").textContent = "正在加载博主作品…";
+    grid.innerHTML = "";
+    dlg.showModal();
+    try {
+      const q = new URLSearchParams();
+      if (c.group) q.set("group", c.group);
+      if (c.folder) q.set("folder", c.folder);
+      if (c.sec_uid) q.set("sec_uid", c.sec_uid);
+      const r = await api("/api/library?" + q.toString());
+      posts = r.ok ? (r.posts || []) : [];
+    } catch (e) {
+      posts = [];
+    }
+  }
+
+  const seen = new Set();
+  const imgs = [];
+  for (const p of posts) {
+    const all = [...(p.files || []), ...(p.frames || []), ...(p.comfy || [])];
+    for (const f of all) {
+      if (!f || f.kind === "video" || !f.path || seen.has(f.path)) continue;
+      seen.add(f.path);
+      imgs.push(f);
+    }
+  }
+
+  $("coverPickerMeta").textContent = imgs.length
+    ? `共 ${imgs.length} 张可选照片（点击即可设为画廊封面）`
+    : "当前博主还没有本地图片作品";
+  grid.innerHTML = "";
+  if (!imgs.length) {
+    grid.append(mk("div", "empty", "没有可选的本地图片"));
+    if (!dlg.open) dlg.showModal();
+    return;
+  }
+
+  const limit = 240;
+  for (const f of imgs.slice(0, limit)) {
+    const btn = mk("button", "cover-pick-item");
+    btn.type = "button";
+    btn.title = f.name || f.path;
+    if (c.cover && c.cover === f.path) btn.classList.add("is-current");
+    const img = document.createElement("img");
+    img.src = thumbURL(f.path, 240, f.mtime || f.size || "");
+    img.alt = f.name || "";
+    img.loading = "lazy";
+    btn.append(img);
+    if (f.is_comfy) btn.append(mk("span", "cover-pick-tag", "工作流"));
+    else if (f.is_frame) btn.append(mk("span", "cover-pick-tag", "截图"));
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const ok = await setCreatorCover(f.path, _coverPickerTarget);
+      btn.disabled = false;
+      if (ok) dlg.close();
+    });
+    grid.append(btn);
+  }
+  if (!dlg.open) dlg.showModal();
+}
+
+$("viewCreator")?.addEventListener("contextmenu", (ev) => {
+  const lib = state.lib;
+  if (!lib.key) return;
+  if (ev.target?.closest?.(".post-tile, input, textarea, select, button")) return;
+  ev.preventDefault();
+  const items = [
+    { label: "选择博主封面…", onClick: () => openCoverPicker(lib) },
+    { label: "恢复默认封面", onClick: () => setCreatorCover("", lib) },
+    { sep: true },
+    lib.comfyMode
+      ? { label: "返回作品画廊", onClick: () => { lib.comfyMode = false; renderLibrary(); } }
+      : { label: "隐藏画廊", onClick: () => { lib.comfyMode = true; renderLibrary(); } },
+    { sep: true },
+  ];
+  if (lib.sec_uid || lib.folder || lib.group) {
+    items.push({ label: "备注…", onClick: () => promptCreatorRemark(lib) });
+  }
+  items.push({ label: "关联账号…", onClick: () => openLinkAccountsDialog() });
+  items.push({ label: "查重审查", onClick: () => runDedupScan() });
+  if (lib.path) {
+    items.push({ label: "打开文件夹", onClick: () => openFolder(lib.path) });
+  }
+  items.push({ sep: true });
+  items.push({
+    label: "删除画廊及全部作品…",
+    danger: true,
+    onClick: () => deleteCreatorGallery(lib),
+  });
+  openContextMenu(ev.clientX, ev.clientY, items);
+});
+$("coverPickerClose")?.addEventListener("click", () => $("coverPickerDialog")?.close());
+$("coverPickerReset")?.addEventListener("click", async () => {
+  const ok = await setCreatorCover("", _coverPickerTarget || state.lib);
+  if (ok) $("coverPickerDialog")?.close();
+});
+
+/* ---------------- 独立窗口默认尺寸兜底 ---------------- */
+(() => {
+  const isStandalone = window.matchMedia?.("(display-mode: standalone)").matches
+    || (window.menubar && !window.menubar.visible && window.toolbar && !window.toolbar.visible);
+  if (!isStandalone) return;
+  if (window.outerWidth < 1200 || window.outerHeight < 780) {
+    const w = Math.min(1480, Math.max(1200, Math.round(screen.availWidth * 0.86)));
+    const h = Math.min(960, Math.max(780, Math.round(screen.availHeight * 0.88)));
+    const x = Math.max(0, Math.round((screen.availWidth - w) / 2) + (screen.availLeft || 0));
+    const y = Math.max(0, Math.round((screen.availHeight - h) / 2) + (screen.availTop || 0));
+    try {
+      window.resizeTo(w, h);
+      window.moveTo(x, y);
+    } catch (e) { /* 忽略 */ }
+  }
+})();

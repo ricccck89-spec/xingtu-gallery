@@ -15,7 +15,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
 
-from douk_lite import config, douk_api, downloader, gallery, http_server, media, state, xhs_api  # noqa: E402
+from douk_lite import comfy_batch, config, douk_api, downloader, gallery, http_server, media, state, xhs_api  # noqa: E402
 
 
 def main():
@@ -427,6 +427,240 @@ def main():
     assert xhs_api.parse_cookie_dict(netscape_txt) == {"SUB": "dummy_ns_sub", "XSRF-TOKEN": "dummy_ns_xsrf"}
     assert xhs_api.parse_cookie_dict("Cookie: SUB=abc; XSRF-TOKEN=xyz") == {"SUB": "abc", "XSRF-TOKEN": "xyz"}
     assert xhs_api.parse_cookie_dict('{"SUB": "j_sub", "SUBP": "j_subp"}') == {"SUB": "j_sub", "SUBP": "j_subp"}
+
+    # 16. Cookie 配置文件导出与导入
+    orig_cfg_file = config.CONFIG_FILE
+    orig_set_file = config.SETTINGS_FILE
+    try:
+        with tempfile.TemporaryDirectory() as ck_td:
+            ck_dir = Path(ck_td)
+            config.CONFIG_FILE = ck_dir / "config.json"
+            config.SETTINGS_FILE = ck_dir / "settings.json"
+            config.save_config({
+                **config.DEFAULT_CONFIG,
+                "xhs_cookie": "web_session=ws1; a1=a1v",
+                "weibo_cookie": "SUB=wb1",
+                "ig_cookie": "sessionid=ig1",
+                "x_cookie": "auth_token=xt1; ct0=xc1",
+            })
+            config._save_app_cookie({"sessionid": "dy1", "ttwid": "tw1"})
+            exported = config.export_cookies_bundle()
+            assert exported["version"] == 1
+            assert exported["cookies"]["xhs_cookie"] == "web_session=ws1; a1=a1v"
+            assert exported["cookies"]["douyin_cookie"] == {"sessionid": "dy1", "ttwid": "tw1"}
+
+            # 清空后从导出文件结构重新导入
+            config.save_config(dict(config.DEFAULT_CONFIG))
+            config._save_app_cookie({})
+            imp = config.import_cookies_bundle(
+                exported,
+                format_cookie_fn=xhs_api.format_cookie_header,
+                parse_cookie_fn=xhs_api.parse_cookie_dict,
+            )
+            assert imp["ok"] is True
+            assert set(imp["updated"]) == {"xhs_cookie", "weibo_cookie", "ig_cookie", "x_cookie", "douyin_cookie"}
+            reloaded = config.load_config()
+            assert "web_session=ws1" in reloaded["xhs_cookie"]
+            assert reloaded["weibo_cookie"] == "SUB=wb1"
+            assert config.read_app_settings()["cookie"] == {"sessionid": "dy1", "ttwid": "tw1"}
+    finally:
+        config.CONFIG_FILE = orig_cfg_file
+        config.SETTINGS_FILE = orig_set_file
+        with config._json_cache_lock:
+            config._json_cache.clear()
+
+    # 17. 画廊工作流成品 source_path 匹配（Before & After 对比依据）
+    with tempfile.TemporaryDirectory() as g_td:
+        g_root = Path(g_td)
+        creator_dir = g_root / "测试博主_发布作品"
+        comfy_dir = g_root / config.COMFY_DIR / "测试博主_发布作品"
+        creator_dir.mkdir(parents=True)
+        comfy_dir.mkdir(parents=True)
+        img1 = creator_dir / "2026-01-01 12_00_00-图集-测试_1.jpg"
+        img2 = creator_dir / "2026-01-01 12_00_00-图集-测试_2.jpg"
+        img1.write_bytes(b"orig1")
+        img2.write_bytes(b"orig2")
+        c1 = comfy_dir / "2026-01-01 12_00_00-图集-测试_1_comfy.png"
+        c1_v2 = comfy_dir / "2026-01-01 12_00_00-图集-测试_1_comfy_2.png"
+        c2 = comfy_dir / "2026-01-01 12_00_00-图集-测试_2_00001_.png"
+        c1.write_bytes(b"comfy1")
+        c1_v2.write_bytes(b"comfy1v2")
+        c2.write_bytes(b"comfy2")
+        posts, _, _ = gallery.scan_creator_posts(creator_dir)
+        assert len(posts) == 1
+        by_name = {item["name"]: item for item in posts[0]["comfy"]}
+        assert by_name[c1.name]["source_path"] == str(img1)
+        assert by_name[c1_v2.name]["source_path"] == str(img1)
+        assert by_name[c2.name]["source_path"] == str(img2)
+
+    # 18. 小红书笔记缺少 user 字段时通过 hint 回填作者信息，避免落入“未知作者”
+    xhs_no_user = xhs_api.normalize_xhs_note(
+        {"note_id": "n_missing_user", "title": "测试", "type": "normal", "time": 1783064003000},
+        user_id_hint="5edb8fbd0000000001003581",
+        nickname_hint="鞠婧祎_Official",
+    )
+    assert xhs_no_user["uid"] == "5edb8fbd0000000001003581"
+    assert xhs_no_user["sec_uid"] == "xhs_5edb8fbd0000000001003581"
+    assert xhs_no_user["nickname"] == "鞠婧祎_Official"
+
+    # 19. 博主自定义封面优先级测试
+    with tempfile.TemporaryDirectory() as cv_td:
+        cv_file = Path(cv_td) / "chosen.jpg"
+        cv_file.write_bytes(b"img")
+        assert gallery._resolve_custom_cover([{"custom_cover": str(cv_file)}]) == str(cv_file)
+        assert gallery._resolve_custom_cover([{"custom_cover": str(Path(cv_td) / "missing.jpg")}]) == ""
+
+    # 20. 微博主页混入他人赞过/推荐/推广博文过滤
+    assert weibo_api._is_target_weibo_post({"user": {"idstr": "6323939607"}}, "6323939607") is True
+    assert weibo_api._is_target_weibo_post({"user": {"idstr": "5360410020"}, "title": {"text": "她2024-04-04赞过的微博(3)"}}, "6323939607") is False
+    assert weibo_api._is_target_weibo_post({"user": {"idstr": "6323939607"}, "title": {"text": "她赞过的微博"}}, "6323939607") is False
+    assert weibo_api._is_target_weibo_post({"user": {"idstr": "6323939607"}, "promotion": {"ad": 1}}, "6323939607") is False
+
+    # 21. 删除画廊及全部作品（包含博主目录、截帧/ComfyUI 子目录与名单记录）
+    with tempfile.TemporaryDirectory() as del_td:
+        del_root = Path(del_td)
+        c_dir = del_root / "测试删除博主_发布作品"
+        f_dir = del_root / config.FRAME_DIR / "测试删除博主_发布作品"
+        cm_dir = del_root / config.COMFY_DIR / "测试删除博主_发布作品"
+        for d in (c_dir, f_dir, cm_dir):
+            d.mkdir(parents=True)
+            (d / "sample.jpg").write_bytes(b"x")
+        orig_cf = config.CREATORS_FILE
+        orig_recycle = gallery.media.recycle_files
+        recycled_paths = []
+        try:
+            config.CREATORS_FILE = del_root / "creators.json"
+            douk_api.save_creators([
+                {"sec_uid": "sec_del_1", "nickname": "测试删除博主", "folder": c_dir.name},
+                {"sec_uid": "sec_keep_1", "nickname": "保留博主", "folder": "保留博主_发布作品"},
+            ])
+            gallery.media.recycle_files = lambda ps: recycled_paths.extend(ps) or len(ps)
+            del_res = gallery.delete_creator_gallery(del_root, sec_uid="sec_del_1", folder=c_dir.name)
+            assert del_res["ok"] is True and del_res["deleted_dirs"] == 3 and del_res["removed_creators"] == 1
+            assert set(recycled_paths) == {c_dir.resolve(), f_dir.resolve(), cm_dir.resolve()}
+            assert [c["sec_uid"] for c in douk_api.load_creators()] == ["sec_keep_1"]
+        finally:
+            gallery.media.recycle_files = orig_recycle
+            config.CREATORS_FILE = orig_cf
+
+    # 22. ComfyUI 多提示词批处理（同一组照片先跑提示词 A，再自动跑提示词 B；以及串联模式）
+    steps = comfy_batch._normalize_prompt_steps(
+        [
+            {"prompt": "prompt A", "preset_name": "预设A"},
+            {"prompt": "prompt B", "preset_name": ""},
+        ]
+    )
+    assert len(steps) == 2
+    assert steps[0]["label"] == "预设A"
+    assert steps[1]["label"] == "提示词 B"
+    try:
+        comfy_batch._normalize_prompt_steps([{"prompt": "A"}, {"prompt": "  "}])
+        assert False, "Expected ValueError for empty prompt in multi-step batch"
+    except ValueError:
+        pass
+
+    with tempfile.TemporaryDirectory() as cb_td:
+        cb_root = Path(cb_td)
+        cb_creator = cb_root / "测试Comfy博主_发布作品"
+        cb_creator.mkdir(parents=True)
+        img_a = cb_creator / "photo_1.jpg"
+        img_b = cb_creator / "photo_2.jpg"
+        img_a.write_bytes(b"\xff\xd8\xff\xe0" + b"a" * 32)
+        img_b.write_bytes(b"\xff\xd8\xff\xe0" + b"b" * 32)
+        wf_file = cb_root / "wf.json"
+        wf_file.write_text(json.dumps({
+            comfy_batch.LOAD_IMAGE_NODE_ID: {"inputs": {"image": ""}},
+            comfy_batch.PROMPT_NODE_ID: {"inputs": {"value": ""}},
+            comfy_batch.SEED_NODE_ID: {"inputs": {"seed": 1}},
+            comfy_batch.SAVE_IMAGE_NODE_ID: {"inputs": {"filename_prefix": ""}},
+        }), encoding="utf-8")
+
+        orig_cfg_file = config.CONFIG_FILE
+        orig_upload = comfy_batch._upload_image
+        orig_queue = comfy_batch._queue_prompt
+        orig_wait = comfy_batch._wait_for_completion
+        orig_extract = comfy_batch._extract_output_images
+        orig_download = comfy_batch._download_output_image
+        orig_q_status = comfy_batch.get_queue_status
+        try:
+            config.CONFIG_FILE = cb_root / "config.json"
+            config.save_config({**config.DEFAULT_CONFIG, "root": str(cb_root)})
+            recorded_runs = []
+
+            def fake_upload(server, path):
+                recorded_runs.append(("upload", path.name, path.parent.name))
+                return f"uploaded/{path.name}"
+
+            def fake_queue(server, wf, client_id):
+                prompt_val = wf[comfy_batch.PROMPT_NODE_ID]["inputs"]["value"]
+                img_ref = wf[comfy_batch.LOAD_IMAGE_NODE_ID]["inputs"]["image"]
+                recorded_runs.append(("queue", img_ref, prompt_val))
+                return f"pid_{len(recorded_runs)}"
+
+            comfy_batch._upload_image = fake_upload
+            comfy_batch._queue_prompt = fake_queue
+            comfy_batch._wait_for_completion = lambda srv, pid: {"status": {"completed": True}}
+            comfy_batch._extract_output_images = lambda hist: [{"filename": "out.png", "subfolder": "", "type": "output"}]
+            comfy_batch._download_output_image = lambda srv, meta: b"\x89PNG\r\n\x1a\nfake"
+            comfy_batch.get_queue_status = lambda srv="": (0, 0)
+
+            # 22a: 同一组原图先后执行 提示词A -> 提示词B
+            comfy_batch._worker(
+                wf_file,
+                [img_a, img_b],
+                "http://127.0.0.1:8188",
+                "QW21_batch",
+                [
+                    {"prompt": "Prompt A", "preset_name": "风格A", "label": "风格A"},
+                    {"prompt": "Prompt B", "preset_name": "风格B", "label": "风格B"},
+                ],
+                chain_outputs=False,
+            )
+            queued = [x for x in recorded_runs if x[0] == "queue"]
+            assert queued == [
+                ("queue", "uploaded/photo_1.jpg", "Prompt A"),
+                ("queue", "uploaded/photo_2.jpg", "Prompt A"),
+                ("queue", "uploaded/photo_1.jpg", "Prompt B"),
+                ("queue", "uploaded/photo_2.jpg", "Prompt B"),
+            ], f"Unexpected queue sequence: {queued}"
+            out_dir = cb_root / config.COMFY_DIR / cb_creator.name
+            out_names = sorted(p.name for p in out_dir.iterdir())
+            assert out_names == [
+                "photo_1_comfy_风格A.png",
+                "photo_1_comfy_风格B.png",
+                "photo_2_comfy_风格A.png",
+                "photo_2_comfy_风格B.png",
+            ], f"Unexpected outputs: {out_names}"
+
+            # 22b: 串联模式（Prompt A 输出作为 Prompt B 输入）
+            recorded_runs.clear()
+            comfy_batch._worker(
+                wf_file,
+                [img_a],
+                "http://127.0.0.1:8188",
+                "QW21_batch",
+                [
+                    {"prompt": "Prompt A", "preset_name": "步骤1", "label": "步骤1"},
+                    {"prompt": "Prompt B", "preset_name": "步骤2", "label": "步骤2"},
+                ],
+                chain_outputs=True,
+            )
+            queued_chain = [x for x in recorded_runs if x[0] == "queue"]
+            assert queued_chain == [
+                ("queue", "uploaded/photo_1.jpg", "Prompt A"),
+                ("queue", "uploaded/photo_1_comfy_步骤1.png", "Prompt B"),
+            ], f"Unexpected chain sequence: {queued_chain}"
+        finally:
+            comfy_batch._upload_image = orig_upload
+            comfy_batch._queue_prompt = orig_queue
+            comfy_batch._wait_for_completion = orig_wait
+            comfy_batch._extract_output_images = orig_extract
+            comfy_batch._download_output_image = orig_download
+            comfy_batch.get_queue_status = orig_q_status
+            config.CONFIG_FILE = orig_cfg_file
+            with config._json_cache_lock:
+                config._json_cache.clear()
+            state.invalidate_library()
 
     print("ALL CORE TESTS PASS")
 
