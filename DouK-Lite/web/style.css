@@ -3909,6 +3909,130 @@ pre.comfy-log {
   white-space: pre-wrap;
 }
 
+.comfy-results-pane {
+  margin-top: 18px;
+}
+
+.comfy-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.comfy-outputs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 12px;
+}
+
+.comfy-outputs-empty {
+  grid-column: 1 / -1;
+  padding: 28px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 9px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.comfy-output-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.24);
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+
+.comfy-output-card:hover {
+  border-color: rgba(224, 166, 75, 0.65);
+  transform: translateY(-2px);
+}
+
+.comfy-output-media {
+  position: relative;
+  aspect-ratio: 4 / 5;
+  background: #0b0e0d;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.comfy-output-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.comfy-output-tag {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  max-width: calc(100% - 86px);
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: rgba(15, 18, 17, 0.82);
+  border: 1px solid rgba(224, 166, 75, 0.4);
+  color: var(--copper-hi);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.comfy-output-compare {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 18, 17, 0.84);
+  color: var(--ink);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.comfy-output-compare:hover {
+  border-color: var(--copper);
+  color: var(--copper-hi);
+}
+
+.comfy-output-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 10px;
+  border-top: 1px solid var(--line);
+}
+
+.comfy-output-name {
+  font-size: 12px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.comfy-output-sub {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.comfy-output-src {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (max-width: 980px) {
   .comfy-workspace { grid-template-columns: minmax(0, 1fr); }
   .comfy-thumb-grid { max-height: 260px; }

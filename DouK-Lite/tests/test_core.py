@@ -605,6 +605,9 @@ def main():
             comfy_batch.get_queue_status = lambda srv="": (0, 0)
 
             # 22a: 同一组原图先后执行 提示词A -> 提示词B
+            with comfy_batch._lock:
+                comfy_batch._state["outputs"] = []
+                comfy_batch._state["timings"] = []
             comfy_batch._worker(
                 wf_file,
                 [img_a, img_b],
@@ -631,9 +634,22 @@ def main():
                 "photo_2_comfy_风格A.png",
                 "photo_2_comfy_风格B.png",
             ], f"Unexpected outputs: {out_names}"
+            st_a = comfy_batch.get_status()
+            assert [o["name"] for o in st_a["outputs"]] == [
+                "photo_1_comfy_风格A.png",
+                "photo_2_comfy_风格A.png",
+                "photo_1_comfy_风格B.png",
+                "photo_2_comfy_风格B.png",
+            ], f"Unexpected preview outputs: {st_a['outputs']}"
+            assert st_a["outputs"][0]["round_label"] == "风格A"
+            assert st_a["outputs"][2]["round_label"] == "风格B"
+            assert st_a["outputs"][0]["source_path"] == str(img_a)
 
             # 22b: 串联模式（Prompt A 输出作为 Prompt B 输入）
             recorded_runs.clear()
+            with comfy_batch._lock:
+                comfy_batch._state["outputs"] = []
+                comfy_batch._state["timings"] = []
             comfy_batch._worker(
                 wf_file,
                 [img_a],
@@ -650,6 +666,55 @@ def main():
                 ("queue", "uploaded/photo_1.jpg", "Prompt A"),
                 ("queue", "uploaded/photo_1_comfy_步骤1.png", "Prompt B"),
             ], f"Unexpected chain sequence: {queued_chain}"
+            st_b = comfy_batch.get_status()
+            assert len(st_b["outputs"]) == 2
+            assert st_b["outputs"][1]["name"] == "photo_1_comfy_步骤2.png"
+            assert st_b["outputs"][1]["source_path"] == str(img_a)
+            assert st_b["outputs"][1]["source_name"] == img_a.name
+
+            # 22c: 对已生成的 ComfyUI 图片（含 _comfy 后缀与原生 _00001_ 后缀）再次处理，以及保留原图本身末尾5位数字
+            recorded_runs.clear()
+            reprocess_comfy_img = out_dir / "photo_1_comfy_步骤1.png"
+            native_comfy_img = out_dir / "photo_2_00001_.png"
+            native_comfy_img.write_bytes(b"\x89PNG\r\n\x1a\nfake_native")
+            img_digits = cb_creator / "photo_12345.jpg"
+            img_digits.write_bytes(b"\xff\xd8\xff\xe0" + b"d" * 32)
+            with comfy_batch._lock:
+                comfy_batch._state["outputs"] = []
+                comfy_batch._state["timings"] = []
+            comfy_batch._worker(
+                wf_file,
+                [reprocess_comfy_img, native_comfy_img, img_digits],
+                "http://127.0.0.1:8188",
+                "QW21_batch",
+                [{"prompt": "Prompt C", "preset_name": "精修", "label": "精修"}],
+                chain_outputs=False,
+            )
+            st_c = comfy_batch.get_status()
+            assert [o["name"] for o in st_c["outputs"]] == [
+                "photo_1_comfy_精修.png",
+                "photo_2_comfy_精修.png",
+                "photo_12345_comfy_精修.png",
+            ], f"Unexpected reprocess outputs: {st_c['outputs']}"
+            assert [o["source_path"] for o in st_c["outputs"]] == [
+                str(img_a),
+                str(img_b),
+                str(img_digits),
+            ], f"Unexpected reprocess source_paths: {st_c['outputs']}"
+
+            # 再次对 photo_12345_comfy_精修.png 二次处理，仍匹配原图 photo_12345.jpg，不会误砍 _12345
+            reprocess_digits = out_dir / "photo_12345_comfy_精修.png"
+            imp_res = comfy_batch.import_to_post_comfy(reprocess_digits, "custom.png", b"\x89PNG\r\n\x1a\nimp")
+            assert imp_res["ok"] is True
+            assert imp_res["file"]["name"] == "photo_12345_comfy.png"
+            assert imp_res["file"]["source_path"] == str(img_digits)
+
+            # 确认画廊扫描时全部归属到原图对应 Post 且 source_path 指向最初始原图
+            re_posts, _, _ = gallery.scan_creator_posts(cb_creator)
+            by_key = {p["key"]: p for p in re_posts}
+            assert any(c["name"] == "photo_1_comfy_精修.png" and c["source_path"] == str(img_a) for c in by_key["photo_1"]["comfy"])
+            assert any(c["name"] == "photo_2_comfy_精修.png" and c["source_path"] == str(img_b) for c in by_key["photo_2"]["comfy"])
+            assert any(c["name"] == "photo_12345_comfy_精修.png" and c["source_path"] == str(img_digits) for c in by_key["photo_12345"]["comfy"])
         finally:
             comfy_batch._upload_image = orig_upload
             comfy_batch._queue_prompt = orig_queue

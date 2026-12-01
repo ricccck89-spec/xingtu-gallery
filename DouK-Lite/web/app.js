@@ -2590,9 +2590,12 @@ function findComparePair(f) {
   if (!mainImgs.length || !comfyImgs.length) return null;
 
   if (f.is_comfy) {
-    const origStem = stripComfySuffix(viewerFileStem(f));
+    const fStem = viewerFileStem(f);
+    const origStemOnly = fStem.replace(/_comfy(?:_.*)?$/i, "");
+    const origStem = stripComfySuffix(fStem);
     let orig = f.source_path ? mainImgs.find((x) => x.path === f.source_path) : null;
-    if (!orig) orig = mainImgs.find((x) => viewerFileStem(x) === origStem);
+    if (!orig) orig = mainImgs.find((x) => viewerFileStem(x) === origStemOnly);
+    if (!orig && origStem !== origStemOnly) orig = mainImgs.find((x) => viewerFileStem(x) === origStem);
     if (!orig && mainImgs.length === 1) orig = mainImgs[0];
     if (!orig) return null;
     return { before: orig, after: f, candidates: [f] };
@@ -2601,7 +2604,8 @@ function findComparePair(f) {
   const fStem = viewerFileStem(f);
   const matches = comfyImgs.filter((c) => {
     if (c.source_path) return c.source_path === f.path;
-    return stripComfySuffix(viewerFileStem(c)) === fStem || mainImgs.length === 1;
+    const cStem = viewerFileStem(c);
+    return cStem.replace(/_comfy(?:_.*)?$/i, "") === fStem || stripComfySuffix(cStem) === fStem || mainImgs.length === 1;
   });
   if (!matches.length) return null;
   const after = matches.find((c) => c.path === v.compareTargetPath) || matches[0];
@@ -2853,6 +2857,10 @@ async function viewerDeleteSingle(targetIndex) {
           v.post.cover = nextImg ? nextImg.path : "";
         }
       }
+    }
+    if (f.is_comfy && Array.isArray(state.comfy.lastStatus?.outputs)) {
+      state.comfy.lastStatus.outputs = state.comfy.lastStatus.outputs.filter((o) => o.path !== f.path);
+      renderComfyOutputs(state.comfy.lastStatus.outputs);
     }
     showToast(`已将${label}移到回收站`);
     state.gallery.dirty = true;
@@ -3560,6 +3568,7 @@ function setView(view, opts = {}) {
   } else if (view === "comfy") {
     renderComfyDialogThumbs();
     renderComfyPromptSteps();
+    renderComfyOutputs(state.comfy.lastStatus?.outputs || []);
     loadComfyPresets();
     startComfyPoll();
   }
@@ -7336,6 +7345,124 @@ function renderComfyTimings() {
   listEl.hidden = false;
 }
 
+function openComfyOutputViewer(outputs, targetPath, startCompare = false) {
+  const list = Array.isArray(outputs) ? outputs : [];
+  if (!list.length) return;
+  const comfyFiles = list.map((o) => ({
+    name: o.name,
+    path: o.path,
+    kind: "image",
+    is_comfy: true,
+    source_path: o.source_path || "",
+    mtime: o.mtime || "",
+  }));
+  const seenSrc = new Set();
+  const mainFiles = [];
+  for (const o of list) {
+    if (!o.source_path || seenSrc.has(o.source_path)) continue;
+    seenSrc.add(o.source_path);
+    mainFiles.push({
+      name: o.source_name || o.source_path,
+      path: o.source_path,
+      kind: "image",
+      mtime: "",
+    });
+  }
+  openViewer({
+    title: `ComfyUI 生成预览（${comfyFiles.length} 张）`,
+    platform: "",
+    type: "图集",
+    time: "",
+    creator: { nickname: "ComfyUI 批处理" },
+    files: mainFiles,
+    frames: [],
+    comfy: comfyFiles,
+  });
+  const v = state.viewer;
+  v.subMode = "comfy";
+  v.files = v.comfyFiles;
+  const hitIdx = comfyFiles.findIndex((f) => f.path === targetPath);
+  v.index = hitIdx >= 0 ? hitIdx : Math.max(0, comfyFiles.length - 1);
+  v.comfyIndex = v.index;
+  v.compareActive = !!startCompare;
+  updateViewerComfyToggle();
+  renderViewerThumbs();
+  renderViewerComfy();
+  showViewerFile();
+}
+
+function renderComfyOutputs(outputs, emptyHint = "") {
+  const grid = $("comfyOutputsGrid");
+  const countEl = $("comfyOutputsCount");
+  const latestBtn = $("comfyOutputsLatestBtn");
+  if (!grid || !countEl) return;
+
+  const list = Array.isArray(outputs) ? outputs : [];
+  const key = list.map((o) => `${o.path}:${o.mtime || ""}`).join("|") + "::" + emptyHint;
+  if (grid.dataset.renderKey === key) return;
+  grid.dataset.renderKey = key;
+
+  countEl.textContent = list.length ? `已生成 ${list.length} 张` : "暂无生成结果";
+  if (latestBtn) latestBtn.hidden = !list.length;
+
+  grid.innerHTML = "";
+  if (!list.length) {
+    grid.append(
+      mk("div", "comfy-outputs-empty", emptyHint || "开始批处理后，每生成一张图片就会实时显示在这里，点击可查看大图或与原图对比。"),
+    );
+    return;
+  }
+
+  const ordered = [...list].reverse();
+  for (const item of ordered) {
+    const card = mk("article", "comfy-output-card");
+    card.title = `${item.name || ""}${item.source_name ? `\n原图：${item.source_name}` : ""}`;
+
+    const mediaBox = mk("div", "comfy-output-media");
+    const img = document.createElement("img");
+    img.loading = "eager";
+    img.decoding = "async";
+    img.src = thumbURL(item.path, 480, item.mtime || "");
+    img.alt = item.name || "ComfyUI 生成图";
+    let triedDirect = false;
+    img.addEventListener("error", () => {
+      if (!triedDirect && item.path) {
+        triedDirect = true;
+        img.src = viewerFileSrc({ path: item.path, name: item.name || "", mtime: item.mtime || "", is_comfy: true });
+        return;
+      }
+      img.remove();
+      mediaBox.append(mk("div", "comfy-outputs-empty", "预览加载失败"));
+    });
+    mediaBox.append(img);
+
+    if (item.round_label) {
+      mediaBox.append(mk("span", "comfy-output-tag", item.round_label));
+    }
+
+    if (item.source_path) {
+      const cmpBtn = mk("button", "comfy-output-compare", "对比原图");
+      cmpBtn.type = "button";
+      cmpBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openComfyOutputViewer(list, item.path, true);
+      });
+      mediaBox.append(cmpBtn);
+    }
+
+    const meta = mk("div", "comfy-output-meta");
+    meta.append(mk("div", "comfy-output-name", item.name || ""));
+    const sub = mk("div", "comfy-output-sub");
+    sub.append(mk("span", "comfy-output-src", item.source_name ? `原图：${item.source_name}` : ""));
+    sub.append(mk("span", "num", Number.isFinite(item.elapsed) ? formatComfyDuration(item.elapsed) : ""));
+    meta.append(sub);
+
+    card.append(mediaBox, meta);
+    card.addEventListener("click", () => openComfyOutputViewer(list, item.path, false));
+    grid.append(card);
+  }
+}
+
 function syncComfyTickTimer(running) {
   if (running && !state.comfy.tickTimer) {
     state.comfy.tickTimer = setInterval(renderComfyTimings, 250);
@@ -7432,6 +7559,11 @@ async function pollComfyStatus() {
       syncedAt: performance.now(),
     };
     renderComfyTimings();
+    const hasOutputsField = Array.isArray(r.outputs);
+    const staleHint = !hasOutputsField
+      ? "后台服务仍是旧版本（未返回预览数据），请重新运行「启动.cmd」重启后台后再试。"
+      : "";
+    renderComfyOutputs(hasOutputsField ? r.outputs : [], staleHint);
     syncComfyTickTimer(!!r.running);
     syncComfyStepsRunState(r);
     syncComfyNavBadge(r);
@@ -7515,6 +7647,12 @@ $("comfyChainOutputs")?.addEventListener("change", () => {
 });
 
 $("comfyGoPickBtn")?.addEventListener("click", goGalleryToPickComfy);
+
+$("comfyOutputsLatestBtn")?.addEventListener("click", () => {
+  const list = state.comfy.lastStatus?.outputs || [];
+  if (!list.length) return;
+  openComfyOutputViewer(list, list[list.length - 1].path, false);
+});
 
 function hasExternalFiles(ev) {
   const dt = ev && ev.dataTransfer;
@@ -7718,7 +7856,9 @@ $("comfyStartBtn").addEventListener("click", async () => {
         ? `已提交 ${filesCnt} 张图片 × ${rounds} 组提示词（共 ${r.total} 次）到 ComfyUI 批处理`
         : `已提交 ${filesCnt} 张图片到 ComfyUI 批处理`,
     );
-    pollComfyStatus();
+    state.comfy.wasRunning = true;
+    if (!state.comfy.pollTimer) startComfyPoll();
+    else pollComfyStatus();
   } catch (e) {
     showToast("请求失败：" + e.message);
     pollComfyStatus();

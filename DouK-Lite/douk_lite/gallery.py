@@ -14,6 +14,7 @@ DIR_UID_RE = re.compile(r"^UID(\d+)_(.+)$")
 FOLDER_SUFFIX = "_发布作品"
 
 
+_COMFY_ONLY_SUFFIX_RE = re.compile(r"_comfy(?:_.*)?$", re.IGNORECASE)
 _COMFY_SUFFIX_RE = re.compile(r"(?:_comfy(?:_.*)?|_\d{5}_?)+$", re.IGNORECASE)
 
 
@@ -173,8 +174,11 @@ def scan_creator_posts(folder, nickname="", default_platform=""):
         for img in comfy_files:
             if not img.is_file() or img.suffix.lower() not in config.IMAGE_EXT:
                 continue
-            orig_stem = _strip_comfy_suffix(img.stem)
+            orig_stem = _COMFY_ONLY_SUFFIX_RE.sub("", img.stem)
             matched = by_file_stem.get(orig_stem)
+            if not matched:
+                orig_stem = _strip_comfy_suffix(img.stem)
+                matched = by_file_stem.get(orig_stem)
             source_file = matched[1] if matched and matched[1].get("kind") == "image" else None
             target_post = matched[0] if matched else by_post_key.get(_post_group_key(orig_stem))
             if not target_post and "_帧_" in orig_stem:

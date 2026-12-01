@@ -26,7 +26,8 @@ DEFAULT_SERVER = "http://127.0.0.1:8188"
 DEFAULT_PREFIX = "QW21_batch"
 COMFY_NATIVE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 IMAGE_EXTS = set(config.IMAGE_EXT) | COMFY_NATIVE_EXTS | {".avif", ".tif", ".tiff", ".ico"}
-_COMFY_SUFFIX_RE = re.compile(r"_comfy(?:_.*)?$", re.IGNORECASE)
+_COMFY_ONLY_SUFFIX_RE = re.compile(r"_comfy(?:_.*)?$", re.IGNORECASE)
+_COMFY_SUFFIX_RE = re.compile(r"(?:_comfy(?:_.*)?|_\d{5}_?)+$", re.IGNORECASE)
 _ILLEGAL_NAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\s]+')
 PRESETS_FILE = Path(__file__).resolve().parent.parent / "cache" / "comfy_presets.json"
 
@@ -59,6 +60,7 @@ _state: dict = {
     "ended_at": 0.0,
     "current_started_at": 0.0,
     "timings": [],
+    "outputs": [],
 }
 
 
@@ -164,6 +166,7 @@ def _normalize_server(server: str) -> str:
 
 
 def _base_stem(stem: str) -> str:
+    """剥离末尾的 _comfy 及 ComfyUI 数字序号后缀，还原基础文件名。"""
     stripped = _COMFY_SUFFIX_RE.sub("", stem or "")
     return stripped or (stem or "")
 
@@ -345,27 +348,87 @@ def _download_output_image(server: str, img_meta: dict) -> bytes:
         return resp.read()
 
 
-def _comfy_out_dir(src_path: Path) -> Path:
+def _rel_parts_under_root(src_path: Path) -> tuple[Path, tuple[str, ...]]:
+    """返回媒体根目录及输入路径相对根目录的路径片段。"""
     root = config.resolve_root()
     try:
         rel = src_path.resolve().relative_to(root.resolve())
-        parts = rel.parts
+        return root, rel.parts
     except Exception:
-        parts = ()
+        return root, ()
+
+
+def _find_original_in_creator(
+    root: Path,
+    creator_folder: str,
+    candidates: list[str],
+) -> Path | None:
+    """在博主作品目录或截帧目录中按候选 stem 优先级查找初始原图。"""
+    if not candidates:
+        return None
+    cand_set = set(candidates)
+    found: dict[str, Path] = {}
+    search_dirs = [
+        (root / creator_folder, True),
+        (root / config.FRAME_DIR / creator_folder, False),
+    ]
+    for base_dir, recursive in search_dirs:
+        if not base_dir.is_dir():
+            continue
+        try:
+            it = base_dir.rglob("*") if recursive else base_dir.iterdir()
+            paths = sorted((p for p in it if p.is_file()), key=lambda x: x.name)
+        except OSError:
+            continue
+        for p in paths:
+            if p.suffix.lower() not in IMAGE_EXTS:
+                continue
+            if p.stem in cand_set and p.stem not in found:
+                found[p.stem] = p
+        for cand in candidates:
+            if cand in found:
+                return found[cand]
+    return None
+
+
+def _resolve_source_info(src_path: Path) -> tuple[Path, str, Path]:
+    """将输入图（含已处理图）还原为最初始的 Post 原图路径、原图 stem 与 ComfyUI 输出目录。"""
+    root, parts = _rel_parts_under_root(src_path)
     if len(parts) >= 2 and parts[0] in (config.FRAME_DIR, config.COMFY_DIR):
         creator_folder = parts[1]
     elif parts:
         creator_folder = parts[0]
     else:
         creator_folder = "_外部"
-    return root / config.COMFY_DIR / creator_folder
+    dest_dir = root / config.COMFY_DIR / creator_folder
+
+    in_comfy_dir = len(parts) >= 2 and parts[0] == config.COMFY_DIR
+    if in_comfy_dir and creator_folder != "_外部":
+        candidates: list[str] = []
+        for pat in (_COMFY_ONLY_SUFFIX_RE, _COMFY_SUFFIX_RE):
+            cand = pat.sub("", src_path.stem or "")
+            if cand and cand not in candidates:
+                candidates.append(cand)
+        orig_file = _find_original_in_creator(root, creator_folder, candidates)
+        if orig_file is not None:
+            return orig_file, orig_file.stem, dest_dir
+
+    if in_comfy_dir or not parts:
+        return src_path, _base_stem(src_path.stem), dest_dir
+
+    return src_path, src_path.stem, dest_dir
+
+
+def _comfy_out_dir(src_path: Path) -> Path:
+    _, _, dest_dir = _resolve_source_info(src_path)
+    return dest_dir
 
 
 def import_to_post_comfy(target_path: Path, filename: str, data: bytes) -> dict:
     magic_ext = _detect_image_ext(data)
     if not magic_ext:
         return {"ok": False, "message": "仅支持导入有效图片文件（PNG/JPG/WEBP/BMP）"}
-    dest_dir = _comfy_out_dir(target_path)
+    orig_target, target_stem, dest_dir = _resolve_source_info(target_path)
     dest_dir.mkdir(parents=True, exist_ok=True)
     orig_name = (filename or "image.png").strip()
     orig_path = Path(orig_name)
@@ -373,7 +436,6 @@ def import_to_post_comfy(target_path: Path, filename: str, data: bytes) -> dict:
     if ext not in IMAGE_EXTS:
         ext = magic_ext
 
-    target_stem = _base_stem(target_path.stem)
     orig_stem = orig_path.stem
     expected_prefix = f"{target_stem}_comfy"
     is_valid_name = orig_stem == expected_prefix or (
@@ -409,7 +471,7 @@ def import_to_post_comfy(target_path: Path, filename: str, data: bytes) -> dict:
             "size": len(data),
             "mtime": mtime_ns,
             "is_comfy": True,
-            "source_path": str(target_path),
+            "source_path": str(orig_target),
         },
     }
 
@@ -419,13 +481,17 @@ def _save_output_to_post(
     img_meta: dict,
     data: bytes,
     preset_name: str = "",
+    base_stem: str = "",
+    dest_dir: Path | None = None,
 ) -> Path:
-    dest_dir = _comfy_out_dir(src_path)
+    if dest_dir is None or not base_stem:
+        _, resolved_stem, resolved_dir = _resolve_source_info(src_path)
+        dest_dir = dest_dir or resolved_dir
+        base_stem = base_stem or resolved_stem
     dest_dir.mkdir(parents=True, exist_ok=True)
     ext = Path(img_meta.get("filename") or ".png").suffix.lower()
     if ext not in IMAGE_EXTS:
         ext = ".png"
-    base_stem = _base_stem(src_path.stem)
     tag = _safe_preset_tag(preset_name)
     stem_prefix = f"{base_stem}_comfy_{tag}" if tag else f"{base_stem}_comfy"
     candidate = dest_dir / f"{stem_prefix}{ext}"
@@ -524,6 +590,7 @@ def get_status(server: str = "") -> dict:
             "current_elapsed": current_elapsed,
             "avg_elapsed": avg_elapsed,
             "timings": timings,
+            "outputs": [dict(o) for o in _state["outputs"] if o.get("path") and Path(o["path"]).is_file()],
         }
     srv = (server or snap["server"] or DEFAULT_SERVER).strip()
     q = get_queue_status(srv)
@@ -604,6 +671,7 @@ def start_batch(
             "ended_at": 0.0,
             "current_started_at": 0.0,
             "timings": [],
+            "outputs": [],
         })
         state.set_comfy_running(True)
 
@@ -696,6 +764,8 @@ def _worker(
                 _append_log(f"{prefix_log} 上传并提交: {img_path.name}")
                 uploaded_ref = _upload_image(server, img_path)
 
+                orig_source, base_stem, dest_dir = _resolve_source_info(img_path)
+
                 wf = copy.deepcopy(base_wf)
                 wf[LOAD_IMAGE_NODE_ID]["inputs"]["image"] = uploaded_ref
                 if PROMPT_NODE_ID in wf and prompt_str:
@@ -703,7 +773,7 @@ def _worker(
                 if SEED_NODE_ID in wf:
                     wf[SEED_NODE_ID]["inputs"]["seed"] = random.randint(1, 2**31 - 1)
                 if SAVE_IMAGE_NODE_ID in wf and prefix:
-                    wf[SAVE_IMAGE_NODE_ID]["inputs"]["filename_prefix"] = f"{prefix}/{img_path.stem}"
+                    wf[SAVE_IMAGE_NODE_ID]["inputs"]["filename_prefix"] = f"{prefix}/{base_stem}"
 
                 prompt_id = _queue_prompt(server, wf, client_id)
                 history_entry = _wait_for_completion(server, prompt_id)
@@ -712,27 +782,56 @@ def _worker(
                     raise RuntimeError(f"ComfyUI 未返回输出图片（prompt_id={prompt_id}）")
 
                 saved_names: list[str] = []
+                new_outputs: list[dict] = []
                 for img_meta in out_images:
                     img_bytes = _download_output_image(server, img_meta)
-                    saved_path = _save_output_to_post(img_path, img_meta, img_bytes, preset_name=save_tag)
+                    saved_path = _save_output_to_post(
+                        img_path,
+                        img_meta,
+                        img_bytes,
+                        preset_name=save_tag,
+                        base_stem=base_stem,
+                        dest_dir=dest_dir,
+                    )
                     saved_names.append(saved_path.name)
+                    try:
+                        mtime_ns = saved_path.stat().st_mtime_ns
+                    except OSError:
+                        mtime_ns = int(time.time() * 1e9)
+                    new_outputs.append({
+                        "index": global_idx,
+                        "round": r_idx,
+                        "round_total": round_total,
+                        "round_label": round_label,
+                        "source_name": orig_source.name,
+                        "source_path": str(orig_source),
+                        "name": saved_path.name,
+                        "path": str(saved_path),
+                        "mtime": mtime_ns,
+                    })
                     if chain_outputs:
                         next_inputs.append(saved_path)
                 state.invalidate_library()
 
                 elapsed = time.monotonic() - t0
+                elapsed_round = round(elapsed, 2)
+                for out_item in new_outputs:
+                    out_item["elapsed"] = elapsed_round
                 global_done = global_idx
                 with _lock:
                     _state["done"] = global_done
                     _state["round_done"] = f_idx
                     _state["current_started_at"] = 0.0
+                    _state["outputs"].extend(new_outputs)
+                    if len(_state["outputs"]) > 200:
+                        _state["outputs"] = _state["outputs"][-200:]
                     _state["timings"].append({
                         "index": global_idx,
                         "round": r_idx,
                         "round_total": round_total,
                         "round_label": round_label,
                         "file": img_path.name,
-                        "elapsed": round(elapsed, 2),
+                        "elapsed": elapsed_round,
                         "status": "done",
                     })
                 _append_log(
