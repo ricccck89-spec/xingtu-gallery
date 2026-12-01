@@ -36,6 +36,27 @@ PROMPT_NODE_ID = "427"
 SEED_NODE_ID = "454"
 SAVE_IMAGE_NODE_ID = "422"
 
+
+def _configured_workflow() -> str:
+    try:
+        return str(config.load_config().get("comfy_workflow") or "").strip()
+    except Exception:
+        return ""
+
+
+def _save_configured_workflow(workflow_path: str) -> None:
+    clean = (workflow_path or "").strip()
+    if not clean:
+        return
+    try:
+        cfg = config.load_config()
+        if str(cfg.get("comfy_workflow") or "").strip() != clean:
+            cfg["comfy_workflow"] = clean
+            config.save_config(cfg)
+    except Exception:
+        pass
+
+
 _lock = threading.Lock()
 _stop_event = threading.Event()
 _state: dict = {
@@ -86,8 +107,11 @@ def _append_log(msg: str) -> None:
 
 
 def read_default_prompt(workflow_path: str = DEFAULT_WORKFLOW) -> str:
-    p = Path(workflow_path)
-    if not p.exists():
+    raw = (workflow_path or _configured_workflow()).strip()
+    if not raw:
+        return ""
+    p = Path(raw)
+    if not p.is_file():
         return ""
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -592,6 +616,8 @@ def get_status(server: str = "") -> dict:
             "timings": timings,
             "outputs": [dict(o) for o in _state["outputs"] if o.get("path") and Path(o["path"]).is_file()],
         }
+    if not snap["workflow"]:
+        snap["workflow"] = _configured_workflow()
     srv = (server or snap["server"] or DEFAULT_SERVER).strip()
     q = get_queue_status(srv)
     snap["comfy_online"] = q is not None
@@ -611,7 +637,10 @@ def start_batch(
     prompts: list[dict] | None = None,
     chain_outputs: bool = False,
 ) -> dict:
-    wf_path = Path((workflow or DEFAULT_WORKFLOW).strip())
+    wf_raw = (workflow or _configured_workflow() or DEFAULT_WORKFLOW).strip()
+    if not wf_raw:
+        return {"ok": False, "message": "请先在「高级设置」中填写 ComfyUI 工作流 JSON 路径"}
+    wf_path = Path(wf_raw)
     try:
         srv = _normalize_server((server or DEFAULT_SERVER).strip())
         steps = _normalize_prompt_steps(prompts, prompt=prompt, preset_name=preset_name)
@@ -619,8 +648,9 @@ def start_batch(
         return {"ok": False, "message": str(exc)}
     out_prefix = (prefix or DEFAULT_PREFIX).strip()
 
-    if not wf_path.exists():
+    if not wf_path.is_file():
         return {"ok": False, "message": f"找不到工作流文件：{wf_path}"}
+    _save_configured_workflow(str(wf_path))
 
     valid_paths: list[Path] = []
     seen: set[str] = set()

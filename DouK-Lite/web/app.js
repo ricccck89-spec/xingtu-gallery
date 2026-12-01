@@ -7480,7 +7480,16 @@ async function pollComfyStatus() {
     if (!r.ok) return;
     state.comfy.lastStatus = r;
 
-    if ($("comfyWorkflow") && !$("comfyWorkflow").value.trim() && r.workflow) $("comfyWorkflow").value = r.workflow;
+    if ($("comfyWorkflow")) {
+      const savedWf = localStorage.getItem("douk_comfy_workflow") || "";
+      if (!$("comfyWorkflow").value.trim()) {
+        const wf = savedWf || r.workflow || "";
+        if (wf) $("comfyWorkflow").value = wf;
+      }
+      if (r.workflow && !savedWf) {
+        localStorage.setItem("douk_comfy_workflow", r.workflow);
+      }
+    }
     if ($("comfyPrefix") && !$("comfyPrefix").value.trim() && r.prefix) $("comfyPrefix").value = r.prefix;
     if (!state.comfy.promptDirty) {
       if (Array.isArray(r.prompts) && r.prompts.length) {
@@ -7801,6 +7810,14 @@ $("viewer").addEventListener("drop", (e) => {
 $("comfyOpenDialog").addEventListener("click", () => {
   setView("comfy");
 });
+
+if ($("comfyWorkflow")) {
+  const savedWf = localStorage.getItem("douk_comfy_workflow") || "";
+  if (savedWf && !$("comfyWorkflow").value.trim()) $("comfyWorkflow").value = savedWf;
+  $("comfyWorkflow").addEventListener("input", () => {
+    localStorage.setItem("douk_comfy_workflow", $("comfyWorkflow").value.trim());
+  });
+}
 
 $("comfyDlgClear").addEventListener("click", () => {
   state.comfy.files.clear();

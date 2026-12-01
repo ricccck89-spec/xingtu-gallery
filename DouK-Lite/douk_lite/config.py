@@ -47,6 +47,7 @@ DEFAULT_CONFIG = {
     "ig_cookie": "",
     "x_cookie": "",
     "dedup_check": True,
+    "comfy_workflow": "",
 }
 
 STALE_MSG = "接口不存在：界面服务还是旧版本，先双击「星图画廊」重启一次（不行再运行 scripts\\停止.cmd）"
