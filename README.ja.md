@@ -22,6 +22,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%2B%20(3.12%20recommended)-brightgreen">
   <img alt="Architecture" src="https://img.shields.io/badge/frontend-Zero--Build%20Vanilla%20JS-orange">
   <img alt="Privacy" src="https://img.shields.io/badge/storage-100%25%20%E3%83%AD%E3%83%BC%E3%82%AB%E3%83%AB%20%C2%B7%20%E3%82%AF%E3%83%A9%E3%82%A6%E3%83%89%E4%B8%8D%E8%A6%81-2ea44f">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
 <p>
@@ -194,3 +195,7 @@
 - 本アプリは **100% ローカル（`127.0.0.1:8765`）で動作** し、テレメトリ送信や外部データベースへの接続は一切行いません。
 - Cookie や設定情報はすべてローカルストレージにのみ保持されます。
 - 個人のローカルメディア整理および正当なバックアップ用途を前提としています。各プラットフォームの利用規約および関連法規を遵守してご利用ください。
+
+## ライセンス
+
+[MIT License](LICENSE) の下で公開されています。

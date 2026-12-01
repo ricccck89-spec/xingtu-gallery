@@ -22,6 +22,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%2B%20(3.12%20recommended)-brightgreen">
   <img alt="Architecture" src="https://img.shields.io/badge/frontend-Zero--Build%20Vanilla%20JS-orange">
   <img alt="Privacy" src="https://img.shields.io/badge/storage-100%25%20%E7%B4%94%E6%9C%AC%E5%9C%B0%20%C2%B7%20%E9%9B%B6%E9%9B%B2%E7%AB%AF-2ea44f">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
 <p>
@@ -195,3 +196,7 @@
 - 本程式 **100% 於本地端執行**（`127.0.0.1:8765`），不上傳任何遙測或使用紀錄，亦不依賴外部雲端資料庫。
 - 平台 Cookie 與設定檔僅儲存於使用者本地磁碟。
 - 僅供個人本地媒體整理與合法備份使用，請遵守當地法規及各平台服務條款。
+
+## 開源授權
+
+本專案採用 [MIT License](LICENSE) 授權條款。

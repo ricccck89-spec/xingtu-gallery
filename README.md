@@ -22,6 +22,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%2B%20(3.12%20recommended)-brightgreen">
   <img alt="Frontend" src="https://img.shields.io/badge/frontend-Zero--Build%20Vanilla%20JS-orange">
   <img alt="Privacy" src="https://img.shields.io/badge/storage-100%25%20Local%20%C2%B7%20Zero%20Cloud%20DB-2ea44f">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
 <p>
@@ -195,3 +196,7 @@ Pre-packaged binaries are available on [GitHub Releases](https://github.com/ricc
 - Runs **100% locally** on your machine (`127.0.0.1:8765`). No telemetry, analytics, or external database is used.
 - Platform cookies and configuration remain strictly inside your local directory.
 - Intended solely for personal media organization and legitimate backup workflows. Users are responsible for complying with applicable laws and platform terms of service.
+
+## License
+
+Released under the [MIT License](LICENSE).

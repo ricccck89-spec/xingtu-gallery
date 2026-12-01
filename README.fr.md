@@ -22,6 +22,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%2B%20(3.12%20recommended)-brightgreen">
   <img alt="Architecture" src="https://img.shields.io/badge/frontend-Zero--Build%20Vanilla%20JS-orange">
   <img alt="Privacy" src="https://img.shields.io/badge/storage-100%25%20Local%20%C2%B7%20Zero%20Cloud-2ea44f">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
 <p>
@@ -194,3 +195,7 @@ Des archives prêtes à l'emploi sont disponibles dans [GitHub Releases](https:/
 - Exécution **100 % locale** (`127.0.0.1:8765`), sans télémétrie ni base de données distante.
 - Vos cookies et réglages restent strictement sur votre disque local.
 - Destiné exclusivement à l'archivage personnel et à l'organisation de médias locaux, dans le respect des lois applicables et des conditions d'utilisation de chaque plateforme.
+
+## Licence
+
+Distribué sous licence [MIT](LICENSE).

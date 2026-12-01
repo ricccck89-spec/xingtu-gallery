@@ -22,6 +22,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%2B%20(3.12%20recommended)-brightgreen">
   <img alt="Architecture" src="https://img.shields.io/badge/frontend-Zero--Build%20Vanilla%20JS-orange">
   <img alt="Privacy" src="https://img.shields.io/badge/storage-100%25%20Yerel%20%C2%B7%20Bulutsuz-2ea44f">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
 <p>
@@ -194,3 +195,7 @@ Hazır paketleri [GitHub Releases](https://github.com/ricccck89-spec/xingtu-gall
 - Uygulama **%100 yerel** (`127.0.0.1:8765`) çalışır; telemetri veya harici veritabanı kullanılmaz.
 - Çerezler ve yapılandırma yalnızca kullanıcının yerel diskinde saklanır.
 - Yalnızca kişisel medya düzenleme ve yasal yedekleme amaçlıdır; kullanıcılar yürürlükteki yasalara ve platform kullanım koşullarına uymakla yükümlüdür.
+
+## Lisans
+
+[MIT Lisansı](LICENSE) altında yayınlanmıştır.

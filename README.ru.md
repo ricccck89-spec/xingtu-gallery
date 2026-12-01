@@ -22,6 +22,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%2B%20(3.12%20recommended)-brightgreen">
   <img alt="Architecture" src="https://img.shields.io/badge/frontend-Zero--Build%20Vanilla%20JS-orange">
   <img alt="Privacy" src="https://img.shields.io/badge/storage-100%25%20Local%20%C2%B7%20Zero%20Cloud-2ea44f">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
 <p>
@@ -194,3 +195,7 @@
 - Приложение работает **100 % локально** (`127.0.0.1:8765`), без телеметрии и облачных баз данных.
 - Cookie и настройки хранятся исключительно на локальном диске пользователя.
 - Предназначено только для личного архивирования и организации локальных медиафайлов с соблюдением применимого законодательства и правил соответствующих платформ.
+
+## Лицензия
+
+Распространяется по лицензии [MIT](LICENSE).
