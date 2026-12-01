@@ -1,78 +1,97 @@
-# 星图画廊（Xingtu Gallery）
+# Xingtu Gallery (星图画廊)
 
-> 本地抖音 / 小红书博主作品库与媒体工具台：画廊管理、发现推荐、链接解析下载、实况照片转 iPhone（HEIC + MOV）以及视频逐帧截取。
+<p align="center">
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a>
+</p>
 
-## 这是什么
+<p align="center">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-blue">
+  <img alt="Python" src="https://img.shields.io/badge/python-3.10%2B%20(3.12%20recommended)-brightgreen">
+  <img alt="Architecture" src="https://img.shields.io/badge/frontend-Zero--Build%20Vanilla%20JS-orange">
+</p>
 
-**星图画廊**是一套纯本地运行的桌面 Web 应用（内核为 `DouK-Lite`，支持 Windows 与 macOS），定位是「**本地博主作品库 + 一站式素材工具台**」。Windows 双击根目录下的 `DouK-Lite\星图画廊.vbs`（或 `DouK-Lite\scripts\启动.cmd`），macOS 双击 `DouK-Lite/星图画廊.command`（或运行 `bash DouK-Lite/scripts/start_mac.sh`）即可在独立 Chrome 应用窗口中打开，关闭窗口后后台服务自动退出。
-
-核心能力分为三大模块：
-
-- **画廊**：博主墙与全部作品流。按博主或时间浏览已下载的图片、视频、实况；支持按类型筛选、搜索、排序与分页加载；内置作品查看器（HEIC 实时预览、视频内嵌逐帧条、移入系统回收站）。
-- **发现**：不用在网页间来回切换，直接在本地刷**小红书主页推荐**与**抖音推荐**，支持分类切换、关键词过滤、查看博主主页与一键批量勾选下载；同时内置**指定链接解析下载**面板（支持抖音 / 小红书单个作品与博主全部作品）。
-- **工具**：可扩展的本地素材处理工作台，当前内置两项工具：
-  - **实况照片**：扫描保存目录中的实况视频，一键封装为 iPhone 可识别的 `HEIC + MOV` 配对实况照片（成品输出到 `LivePhotos\`）。
-  - **视频截帧**：按博主分组展开本地视频，支持 FPS 自动探测、胶片缩略图条、方向键逐帧步进、原分辨率 PNG 导出进 `截帧\`，并支持对浏览器无法解码的视频调用 `ffmpeg` 自动挑最清晰一帧。
+> A local-first creator media library & AI/media workbench for **Douyin, Xiaohongshu, Weibo, Instagram, and X (Twitter)**: gallery management, multi-platform discovery & batch download, iPhone Live Photo (`HEIC + MOV`) conversion, frame-by-frame video capture, and a standalone **ComfyUI** batch processing workbench.
 
 ---
 
-## 架构概览
+## What It Is
 
-项目已完全独立运行，不再依赖任何外部套壳程序：
+**Xingtu Gallery** is a pure-local desktop web application powered by the `DouK-Lite` engine (supporting Windows and macOS). It combines a **local creator media library** with an **all-in-one asset processing workbench**.
 
-```
-启动.cmd
-  ├─ 检测 127.0.0.1:8765 是否已启动（比对 logs\server.build 与 web\build.txt）
-  ├─ 未启动或版本更新 → python\pythonw.exe -u server.py > logs\server.log
-  └─ Chrome --app=http://127.0.0.1:8765/（未找到 Chrome 时回退默认浏览器）
-```
+- **Windows**: Double-click `DouK-Lite\星图画廊.vbs` (or `DouK-Lite\scripts\启动.cmd`).
+- **macOS**: Double-click `DouK-Lite/星图画廊.command` (or run `bash DouK-Lite/scripts/start_mac.sh`).
 
-- **后端（`DouK-Lite/server.py` + `DouK-Lite/douk_lite/`）**：
-  - `http_server.py`：基于标准库 `ThreadingHTTPServer` 的本地 HTTP 服务与 SSE 心跳自动退出机制。
-  - `douk_api.py`：基于 `f2` 的抖音解析引擎（单个作品、博主发布/收藏、日期窗 + 游标分段爬取、断点续爬与增量缓存）。
-  - `xhs_api.py`：小红书推荐流、博主主页与笔记解析引擎。
-  - `downloader.py`：并发下载器，写 `.part` 临时文件后按文件头嗅探真实扩展名，支持图集高清原图探测。
-  - `gallery.py`：本地作品库扫描与按文件名规范归组（无需额外数据库索引）。
-  - `media.py`：缩略图缓存、视频抽帧/截帧落盘、实况照片转码封装与回收站清理。
-  - `config.py` / `state.py`：配置管理、UTF-8 轮转日志与任务状态。
-- **前端（`DouK-Lite/web/`）**：`index.html` / `style.css` / `app.js` 原生三件套，无外部构建依赖。
-- **内置运行环境（Windows）**：免安装 Python 3.12 embeddable（`python\`）与离线媒体工具（`tools\ffmpeg.exe`、`tools\exiftool.exe`）。
-- **macOS 环境运行**：
-  - 需要 Python 3.10+（推荐 3.12）、`ffmpeg` 与 `exiftool`（如 `brew install python@3.12 ffmpeg exiftool`）。
-  - 安装依赖：`pip install -r DouK-Lite/requirements.txt`（已通过环境标记自动跳过 `WMI` / `pywin32` 等 Windows 专用包）。
-  - 启动与停止：运行 `bash DouK-Lite/scripts/start_mac.sh`（或双击 `DouK-Lite/星图画廊.command`）启动；运行 `bash DouK-Lite/scripts/stop_mac.sh` 停止后台服务。
+It launches inside a dedicated Chrome `--app` window (falling back to your default browser if Chrome is unavailable), and automatically shuts down the local backend server when the window is closed.
+
+### Core Modules
+
+- **Gallery**: Creator wall and unified post stream. Browse downloaded images, videos, and Live Photos by creator or timeline; filter by media type, search, sort, and paginate; built-in media viewer with HEIC preview, inline video frame scrubber, ComfyUI output lineage tracking, and system trash integration.
+- **Discover & Download**: Browse **Xiaohongshu, Douyin, Weibo, Instagram, and X** feeds, search across platforms, inspect creator profiles, and batch-download selected posts directly from the local UI—plus a **URL parser** for single posts or full creator archives with content deduplication.
+- **Tools**:
+  - **Live Photos**: Scan downloaded live-photo videos and package them into iPhone-compatible `HEIC + MOV` pairs (output to `LivePhotos\`).
+  - **Video Frame Capture**: Expand local videos by creator with FPS auto-detection, filmstrip thumbnails, arrow-key frame stepping, original-resolution PNG export to `截帧\`, and `ffmpeg` sharpest-frame fallback for codecs the browser cannot decode.
+- **ComfyUI Workbench**: Standalone batch image-processing workspace supporting multi-prompt pipelines, chained outputs, live output previews, preset management, and automatic sub-gallery organization.
 
 ---
 
-## 目录与文件归档规则
+## Architecture Overview
+
+The project runs completely standalone with zero external wrapper or frontend build step:
 
 ```text
-<保存根目录>\
-  ├─ UID<uid>_<昵称>_发布作品\
-  │    ├─ <日期 时间>-图集-<昵称>-<标题>_1.jpeg   # 普通图片留在博主根目录
-  │    ├─ 实况\                                   # 实况帖子的动图视频 (.mp4)
-  │    └─ 视频\                                   # 普通视频 (.mp4)
-  ├─ LivePhotos\                                  # 「工具 → 实况照片」成品 (.HEIC + .MOV)
-  └─ 截帧\                                        # 「工具 → 视频截帧」与查看器抽帧成品 (.png / .jpg)
-       └─ <原博主文件夹>\
+启动.cmd / start_mac.sh
+  ├─ Check if 127.0.0.1:8765 is already running (compare logs/server.build vs web/build.txt)
+  ├─ Not running or version updated → python -u server.py > logs/server.log
+  └─ Open Chrome --app=http://127.0.0.1:8765/ (fallback to default browser)
 ```
 
-- 博主文件夹命名可通过设置中的 `folder_template` 自定义（支持 `{uid}`、`{nickname}`、`{sec_uid}`、`{date}`）。
-- 实况子文件夹与视频子文件夹名称均可在设置中调整。
+- **Backend (`DouK-Lite/server.py` + `DouK-Lite/douk_lite/`)**:
+  - `http_server.py`: Local HTTP server based on Python's `ThreadingHTTPServer` with SSE heartbeat auto-exit.
+  - `douk_api.py` / `xhs_api.py` / `weibo_api.py` / `ig_api.py` / `x_api.py`: Platform parsers supporting single posts, creator profiles, date-window + cursor segmented crawling, resumable parsing, and incremental caching.
+  - `downloader.py` & `dedup.py`: Concurrent downloader writing `.part` temp files and sniffing true file extensions from magic headers, with content deduplication.
+  - `gallery.py`: Filesystem-driven media scanner and post grouping (no external database required).
+  - `media.py`: Thumbnail cache, video frame extraction, Live Photo transcoding/packaging, and trash cleanup.
+  - `comfy_batch.py`: ComfyUI API batch runner with multi-prompt pipelines, chained execution, and live output previews.
+  - `config.py` / `state.py`: Configuration management, UTF-8 rotating logs, and task state tracking.
+- **Frontend (`DouK-Lite/web/`)**: Vanilla `index.html` / `style.css` / `app.js` with zero build dependencies.
+- **Bundled Runtime (Windows)**: Portable Python 3.12 embeddable (`python\`) and offline media tools (`tools\ffmpeg.exe`, `tools\exiftool.exe`).
+- **macOS Setup**:
+  - Requires Python 3.10+ (3.12 recommended), `ffmpeg`, and `exiftool` (e.g. `brew install python@3.12 ffmpeg exiftool`).
+  - Install dependencies: `pip install -r DouK-Lite/requirements.txt` (Windows-only packages like `WMI` / `pywin32` are automatically skipped via environment markers).
+  - Start / Stop: `bash DouK-Lite/scripts/start_mac.sh` (or double-click `DouK-Lite/星图画廊.command`) to start; `bash DouK-Lite/scripts/stop_mac.sh` to stop.
 
 ---
 
-## 开发与版本机制
+## Directory & Archive Layout
 
-- `DouK-Lite/web/build.txt` 是服务版本标识。`server.py` 启动时会将其内容写入 `logs\server.build`；`启动.cmd` 通过 `fc /b` 比对两者，不一致时会自动重启后台进程。
-- **修改后端代码（`douk_lite/*.py` 或 `server.py`）后请同步更新 `DouK-Lite/web/build.txt`**，以确保重启应用时自动加载最新后台代码。
-- 核心单元测试位于 `DouK-Lite/tests/test_core.py`。
+```text
+<Save Root>/
+  ├─ UID<uid>_<Nickname>_发布作品/
+  │    ├─ <Date Time>-图集-<Nickname>-<Title>_1.jpeg   # Regular images in creator root
+  │    ├─ 实况/                                       # Live Photo motion videos (.mp4)
+  │    ├─ 视频/                                       # Regular videos (.mp4)
+  │    └─ ComfyUI/                                    # Processed outputs from ComfyUI workbench
+  ├─ LivePhotos/                                      # "Tools → Live Photos" outputs (.HEIC + .MOV)
+  └─ 截帧/                                            # "Tools → Frame Capture" & viewer exports (.png / .jpg)
+       └─ <Original Creator Folder>/
+```
+
+- Creator folder naming is customizable via `folder_template` in Settings (supports `{uid}`, `{nickname}`, `{sec_uid}`, `{date}`).
+- Live Photo and Video subfolder names can also be customized in Settings.
 
 ---
 
-## 关键工程经验
+## Development & Versioning
 
-- **文件扩展名以文件头为准**：抖音/小红书媒体地址常无后缀或带压缩模板，下载时先落 `.part`，再按文件头（`ftyp` / `FFD8FF` / `RIFF` 等）嗅探改名。
-- **分段断点续爬**：博主主页全量解析采用日期窗 + 游标分段抓取并持久化到 `cache\accounts\`，支持随时「停止解析」保留已取列表，再次解析默认仅增量补齐最近 30 天。
-- **中文批处理与外部工具兼容**：面向用户的 `.cmd` 脚本统一采用 GBK（CP936）编码；`exiftool` 写入元数据时在 `%TEMP%` 纯 ASCII 路径完成，最后再原子重命名为中文成品名。
-- **更多设计文档**：见 `docs/` 目录（含 [现状审计与 2.0 规划](docs/05-现状审计与2.0规划.md)）。
+- `DouK-Lite/web/build.txt` acts as the server build marker. `server.py` writes its contents to `logs/server.build` on startup; launch scripts compare both and automatically restart the backend when they differ.
+- **Always bump `DouK-Lite/web/build.txt` after editing backend files (`douk_lite/*.py` or `server.py`)** so the next launch picks up the updated code.
+- Unit tests are located in `DouK-Lite/tests/test_core.py`.
+
+---
+
+## Key Engineering Notes
+
+- **Header-based file extensions**: Social media URLs often lack extensions or include compression parameters. Downloads write to `.part` first, then sniff magic bytes (`ftyp`, `FFD8FF`, `RIFF`, etc.) to assign the true extension.
+- **Segmented & resumable crawling**: Full creator archives are fetched via date-window + cursor pagination and persisted under `cache/accounts/`, allowing pause/resume at any time and incremental updates (last 30 days by default) on re-runs.
+- **Windows encoding & external tool compatibility**: User-facing `.cmd` scripts use GBK (CP936); `exiftool` metadata injection runs in a pure-ASCII `%TEMP%` path before atomically renaming to the final Unicode filename.
+- **Additional docs**: See `docs/` (including [Audit & 2.0 Roadmap](docs/05-现状审计与2.0规划.md)).
